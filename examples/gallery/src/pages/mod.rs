@@ -3,6 +3,7 @@
 use super::Example;
 
 mod board;
+mod bots_gpu;
 mod button;
 mod canvas;
 mod card;
@@ -93,6 +94,7 @@ pub fn all() -> Vec<Example> {
     examples.extend(detail_panel::examples());
     examples.extend(morph::examples());
     examples.extend(board::examples());
+    examples.extend(bots_gpu::examples());
     examples.extend(peek::examples());
     examples.extend(texture_group::examples());
     examples.extend(title_bar::examples());

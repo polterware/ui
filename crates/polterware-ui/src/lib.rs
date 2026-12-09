@@ -13,6 +13,8 @@ pub(crate) use polterware_window::window_drag;
 pub mod aim;
 #[cfg(feature = "bots")]
 pub mod bots;
+#[cfg(feature = "bots")]
+pub mod bots_gpu;
 pub mod filter;
 pub mod overlay;
 pub mod patterns;
@@ -191,6 +193,8 @@ pub fn init(cx: &mut App) {
     if !cx.has_global::<Theme>() {
         cx.set_global(Theme::dark());
     }
+    #[cfg(feature = "bots")]
+    bots_gpu::init(cx);
     register_key_bindings(cx);
 }
 

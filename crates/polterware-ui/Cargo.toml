@@ -10,6 +10,8 @@ repository.workspace = true
 default = ["bots"]
 # The mascot on empty pages and the agent bots, drawn by bot-avatar.
 bots = ["dep:bot-avatar", "dep:image", "dep:smallvec"]
+# Draw a bot's body and parts through a custom Metal shader (`bots_gpu.rs`).
+gpu-bots = ["bots"]
 
 [dependencies]
 gpui.workspace = true
