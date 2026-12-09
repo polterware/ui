@@ -1,4 +1,5 @@
-//! Bots on the CPU and on the GPU side by side, in their states, expressions, and looks.
+//! Bots on the CPU and on the GPU side by side, in their states, expressions, and looks,
+//! beside each glyph state the shaders port at three moments.
 //!
 //! Each pair is the same avatar at the same time: the left one is the CPU card-stack blit
 //! painted as an image, the right one goes through `paint_bot_gpu`'s custom shaders. Without
@@ -19,9 +20,11 @@ use polterware_ui::bots_gpu::paint_bot_gpu;
 
 use super::super::Example;
 
-/// The moment every preview is drawn at: settled, before the first blink.
+/// The moment every card-stack preview is drawn at: settled, before the first blink.
 const PREVIEW_SECONDS: f64 = 0.6;
 const SIZE_PX: f32 = 40.0;
+/// The glyph rows are smaller so every state and kind fits beside the face rows.
+const GLYPH_SIZE_PX: f32 = 26.0;
 
 /// One avatar, painted by the CPU path or handed to the GPU path.
 struct Preview {
@@ -33,6 +36,7 @@ struct Preview {
     mascot: Option<MascotMood>,
     gpu: bool,
     size_px: f32,
+    seconds: f64,
 }
 
 /// The avatar and the image last built from it.
@@ -138,19 +142,20 @@ impl Element for Preview {
         let expression = self.expression;
         let look = self.look;
         let mascot = self.mascot;
+        let seconds = self.seconds;
         window.with_element_state(id, |slot: Option<Held>, window| {
             let mut held = match slot {
                 Some(held) if held.scale_bits == scale.to_bits() => held,
                 _ => Held::new(kind, state, expression, look, mascot, size_px, scale),
             };
             if gpu {
-                held.avatar.render(PREVIEW_SECONDS);
+                held.avatar.render(seconds);
                 if paint_bot_gpu(window, bounds, &held.avatar) {
                     return ((), held);
                 }
             }
             if held.image.is_none() {
-                let pixmap = held.avatar.render(PREVIEW_SECONDS);
+                let pixmap = held.avatar.render(seconds);
                 held.image = render_image_from_rgba_premultiplied(
                     pixmap.width(),
                     pixmap.height(),
@@ -204,6 +209,7 @@ fn preview(
         mascot,
         gpu,
         size_px: SIZE_PX,
+        seconds: PREVIEW_SECONDS,
     }
 }
 
@@ -223,6 +229,84 @@ fn pair(
         .child(preview(kind, state, expression, look, mascot, false, row))
         .child(preview(kind, state, expression, look, mascot, true, row))
         .into_any_element()
+}
+
+/// One glyph state at one moment, smaller than the face rows.
+fn glyph_preview(
+    kind: BotAvatarType,
+    state: BotAvatarState,
+    gpu: bool,
+    row: usize,
+    seconds: f64,
+) -> Preview {
+    Preview {
+        id: ElementId::from(SharedString::from(format!(
+            "bots-gpu-glyph-{}-{}-{}-{row}-{seconds}",
+            kind.as_str(),
+            state.as_str(),
+            if gpu { "gpu" } else { "cpu" }
+        ))),
+        kind,
+        state,
+        expression: None,
+        look: None,
+        mascot: None,
+        gpu,
+        size_px: GLYPH_SIZE_PX,
+        seconds,
+    }
+}
+
+/// The moments a glyph state's row shows: the growing/settled/returning beats.
+fn glyph_times(state: BotAvatarState) -> [f64; 3] {
+    match state {
+        BotAvatarState::Progress => [1.2, 1.8, 2.4],
+        BotAvatarState::Spawning => [0.9, 1.4, 1.9],
+        _ => [1.0, 1.7, 2.4],
+    }
+}
+
+/// One row per glyph state: two classic kinds, three moments, CPU then GPU.
+fn glyph_rows() -> Vec<AnyElement> {
+    let kinds = [BotAvatarType::CLASSIC[0], BotAvatarType::CLASSIC[1]];
+    let states = [
+        BotAvatarState::Thinking,
+        BotAvatarState::Searching,
+        BotAvatarState::Progress,
+        BotAvatarState::Spawning,
+        BotAvatarState::Waiting,
+        BotAvatarState::Uploading,
+    ];
+    states
+        .iter()
+        .enumerate()
+        .map(|(state_index, state)| {
+            let groups = kinds.iter().enumerate().map(|(kind_index, kind)| {
+                let row = 100 + state_index * kinds.len() + kind_index;
+                let previews = glyph_times(*state)
+                    .into_iter()
+                    .flat_map(|seconds| {
+                        [
+                            glyph_preview(*kind, *state, false, row, seconds),
+                            glyph_preview(*kind, *state, true, row, seconds),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(previews)
+                    .into_any_element()
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .children(groups)
+                .into_any_element()
+        })
+        .collect()
 }
 
 fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
@@ -304,12 +388,19 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
     vec![
         div()
             .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .children(state_rows)
-            .child(expression_row)
-            .child(look_row)
-            .child(mouth_row)
+            .items_start()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .children(state_rows)
+                    .child(expression_row)
+                    .child(look_row)
+                    .child(mouth_row),
+            )
+            .child(div().flex().flex_col().gap(px(10.0)).children(glyph_rows()))
             .into_any_element(),
     ]
 }
@@ -317,8 +408,8 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
 pub fn examples() -> Vec<Example> {
     vec![Example {
         slug: "bots-gpu",
-        title: "CPU and GPU card stacks, face paints, expressions, looks, and the mouth",
-        height: 500.0,
+        title: "CPU and GPU card stacks, faces, expressions, looks, and glyphs",
+        height: 392.0,
         render: page,
     }]
 }

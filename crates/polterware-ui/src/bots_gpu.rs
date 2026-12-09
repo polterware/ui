@@ -10,7 +10,7 @@
 //! Look: the same card stacks the CPU path draws, so the picture does not change; only the
 //! rasterizer does. Behavior: gpui's custom-shader primitive (`ShaderDesc`, `paint_shader`),
 //! whose fragment is scissored to the content mask. The face pass goes through
-//! `bots_gpu_face`; T4c moves the glyph onto the GPU.
+//! `bots_gpu_face`, and the glyph through `bots_gpu_glyph`.
 //!
 //! Without `gpu-bots` the module still exists for callers: [`paint_bot_gpu`] returns false, so
 //! they take the CPU path.
@@ -42,6 +42,7 @@ pub fn init(cx: &mut App) {
         })
     });
     bots_gpu_face::init(cx);
+    crate::bots_gpu_glyph::init(cx);
 }
 
 /// Nothing to register without the feature.
@@ -163,9 +164,14 @@ pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avata
         painted = true;
     }
 
-    // The body is drawn; the face pass goes through its own shader over it.
+    // The body is drawn; the face pass goes through its own shader over it, and the glyph
+    // follows in the pass' own order.
     if painted {
         bots_gpu_face::paint_face(window, quad, avatar);
+    }
+
+    if painted && !crate::bots_gpu_glyph::paint_glyph_gpu(window, quad, avatar) {
+        painted = false;
     }
 
     WINDOW_TEXTURES.with(|caches| {

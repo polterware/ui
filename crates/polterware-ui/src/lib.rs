@@ -15,6 +15,8 @@ pub mod aim;
 pub mod bots;
 #[cfg(feature = "bots")]
 pub mod bots_gpu;
+#[cfg(feature = "gpu-bots")]
+pub(crate) mod bots_gpu_glyph;
 pub mod filter;
 pub mod overlay;
 pub mod patterns;
