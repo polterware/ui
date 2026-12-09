@@ -32,3 +32,8 @@ smallvec = { version = "1.6", optional = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The offscreen GPU-vs-CPU parity check for the bot shaders (`tests/bots_gpu_parity.rs`).
+metal = "0.29"
+png = "0.17"

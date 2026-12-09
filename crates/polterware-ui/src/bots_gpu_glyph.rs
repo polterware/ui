@@ -33,7 +33,7 @@
 //! (thinking, searching, progress, spawning, waiting, uploading) never take that path.
 
 #[cfg(feature = "gpu-bots")]
-pub(crate) use imp::{init, paint_glyph_gpu};
+pub(crate) use imp::{Shader, init, paint_glyph_gpu, prepare};
 
 #[cfg(feature = "gpu-bots")]
 mod imp {
@@ -197,23 +197,23 @@ mod imp {
 
     /// Which program draws a prepared op.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum Shader {
+    pub(crate) enum Shader {
         Image,
         Vector,
     }
 
     /// One op packed for its program, with the device box clipped to the avatar canvas.
-    struct Prepared {
-        bounds: Bounds<Pixels>,
-        bytes: Vec<u8>,
+    pub(crate) struct Prepared {
+        pub(crate) bounds: Bounds<Pixels>,
+        pub(crate) bytes: Vec<u8>,
         /// Piece image to bind, by `(id, generation)`, for image ops.
-        texture: Option<(u64, u64)>,
-        shader: Shader,
+        pub(crate) texture: Option<(u64, u64)>,
+        pub(crate) shader: Shader,
     }
 
     /// Pack the whole pass, or `None` when any op needs a CPU fallback. Nothing is painted
     /// before the whole pass is known to fit, so a fallback never leaves half a glyph behind.
-    fn prepare(
+    pub(crate) fn prepare(
         pass: &GlyphPass,
         avatar: &Avatar,
         origin: [f64; 2],

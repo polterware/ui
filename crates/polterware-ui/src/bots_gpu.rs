@@ -22,6 +22,14 @@ use crate::bots::Avatar;
 #[path = "bots_gpu_face.rs"]
 mod bots_gpu_face;
 
+/// The hidden test seam the offscreen GPU-vs-CPU parity check draws through. It hands the
+/// exact instance bytes and textures the paint path gives the custom shaders; it is not app
+/// API.
+#[cfg(feature = "gpu-bots")]
+#[doc(hidden)]
+#[path = "bots_gpu_parity.rs"]
+pub mod parity;
+
 /// The registered shader, once [`init`] has run.
 #[cfg(feature = "gpu-bots")]
 static SHADER: std::sync::OnceLock<gpui::ShaderId> = std::sync::OnceLock::new();

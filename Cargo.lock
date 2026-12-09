@@ -4198,6 +4198,8 @@ dependencies = [
  "chrono",
  "gpui",
  "image",
+ "metal",
+ "png 0.17.16",
  "polterware-assets",
  "polterware-mermaid",
  "polterware-motion",
