@@ -24,9 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use bot_avatar::types::BotAvatarState;
-use bot_avatar::types::BotAvatarType;
-use bot_avatar::{Avatar, Calm, MascotMood, Poke, kind_for_agent, spin_time_at, state_for_status};
+pub use bot_avatar::Avatar;
+pub use bot_avatar::types::{BotAvatarState, BotAvatarType};
+use bot_avatar::{Calm, MascotMood, Poke, kind_for_agent, spin_time_at, state_for_status};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Corners, ElementId, EntityId, GlobalElementId, Hitbox, HitboxBehavior,
@@ -279,7 +279,7 @@ impl Element for SwapAvatarElement {
         };
         let raster = raster_px(self.size_px);
         let scale = finite_scale(window.scale_factor());
-        let picture = canvas_bounds(bounds, self.size_px);
+        let picture = avatar_canvas_bounds(bounds, self.size_px);
         let t = (animation_now() - self.started).max(0.0);
         let hand_over = spin_time_at(SWAP_DEGREES, SWAP_TURNS);
         let (from, to) = (&self.from, &self.to);
@@ -607,7 +607,7 @@ impl Element for AgentAvatarElement {
         let mood = self.mood;
         let raster = raster_px(self.size_px);
         let scale = finite_scale(window.scale_factor());
-        let picture = canvas_bounds(bounds, self.size_px);
+        let picture = avatar_canvas_bounds(bounds, self.size_px);
         let on_screen = bounds_are_visible(picture, window.content_mask().bounds);
         let Some(hitbox) = prepaint.as_ref() else {
             // A still bot keeps no avatar of its own and asks for no frames.
@@ -734,7 +734,7 @@ impl Element for AgentAvatarElement {
 
 /// Layout box stays `size_px`. The pixmap is `OVERSCAN` larger and the body
 /// sits `RISE` below the canvas centre, matching `BotAvatar`'s negative margins.
-fn canvas_bounds(slot: Bounds<Pixels>, size_px: f32) -> Bounds<Pixels> {
+pub fn avatar_canvas_bounds(slot: Bounds<Pixels>, size_px: f32) -> Bounds<Pixels> {
     let overscan = bot_avatar::draw::OVERSCAN as f32;
     let rise = bot_avatar::draw::RISE as f32;
     let side = (overscan - 1.0) * 0.5;
