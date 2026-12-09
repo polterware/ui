@@ -15,6 +15,10 @@
 //!
 //! The raster seam ([`premultiplied_rgba_to_bgra`], [`render_image_from_rgba_premultiplied`],
 //! [`paint_rgba_premultiplied`]) turns a premultiplied RGBA pixmap into GPUI's BGRA image.
+//!
+//! With `gpu-bots` and a window that supports custom shaders, a live bot on the card path is
+//! advanced with [`Avatar::prepare`] and drawn by [`crate::bots_gpu::paint_bot_gpu`], so the
+//! CPU records its card stacks and passes without rasterizing the frame.
 
 use std::{
     cell::Cell,
@@ -295,19 +299,21 @@ impl Element for SwapAvatarElement {
             } else {
                 &mut held.to
             };
-            let pixmap = avatar.render(t);
-            if let Some(image) = render_image_from_rgba_premultiplied(
-                pixmap.width(),
-                pixmap.height(),
-                pixmap.data().to_vec(),
-            ) {
-                if let Some(old) = held.retired.take() {
-                    let _ = window.drop_image(old);
+            if !paint_live_gpu(window, bounds, avatar, t) {
+                let pixmap = avatar.render(t);
+                if let Some(image) = render_image_from_rgba_premultiplied(
+                    pixmap.width(),
+                    pixmap.height(),
+                    pixmap.data().to_vec(),
+                ) {
+                    if let Some(old) = held.retired.take() {
+                        let _ = window.drop_image(old);
+                    }
+                    held.retired = held.image.replace(image);
                 }
-                held.retired = held.image.replace(image);
-            }
-            if let Some(image) = held.image.clone() {
-                let _ = window.paint_image(picture, Corners::all(px(0.0)), image, 0, false);
+                if let Some(image) = held.image.clone() {
+                    let _ = window.paint_image(picture, Corners::all(px(0.0)), image, 0, false);
+                }
             }
             window.request_animation_frame();
             ((), held)
@@ -674,6 +680,7 @@ impl Element for AgentAvatarElement {
                 None => held.avatar.set_pointer(0.0, 0.0, 0.0),
             }
             if on_screen
+                && !paint_live_gpu(window, bounds, &mut held.avatar, sample)
                 && let Some(frame) = load_frame(
                     &mut held.avatar,
                     key,
@@ -849,6 +856,31 @@ struct SharedFrame {
 fn still_cache() -> &'static Mutex<HashMap<FrameKey, Arc<RenderImage>>> {
     static CACHE: OnceLock<Mutex<HashMap<FrameKey, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Paints a live avatar's frame through the GPU shaders instead of uploading a CPU raster,
+/// when `gpu-bots` is on, the window has custom shaders, and the avatar is on the card path.
+/// Advances the avatar with [`Avatar::prepare`], which computes the same passes a render
+/// would, so the picture is the card stacks, face, and glyph the CPU path draws.
+fn paint_live_gpu(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    avatar: &mut Avatar,
+    seconds: f64,
+) -> bool {
+    #[cfg(not(feature = "gpu-bots"))]
+    {
+        let _ = (window, bounds, avatar, seconds);
+        false
+    }
+    #[cfg(feature = "gpu-bots")]
+    {
+        if window.supports_custom_shaders() && avatar.is_card_path() {
+            avatar.prepare(seconds);
+            return crate::bots_gpu::paint_bot_gpu(window, bounds, avatar);
+        }
+        false
+    }
 }
 
 /// The idle frame for this bot, rendered on its first paint and shared after.

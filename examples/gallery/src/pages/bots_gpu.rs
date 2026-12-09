@@ -149,7 +149,7 @@ impl Element for Preview {
                 _ => Held::new(kind, state, expression, look, mascot, size_px, scale),
             };
             if gpu {
-                held.avatar.render(seconds);
+                held.avatar.prepare(seconds);
                 if paint_bot_gpu(window, bounds, &held.avatar) {
                     return ((), held);
                 }
