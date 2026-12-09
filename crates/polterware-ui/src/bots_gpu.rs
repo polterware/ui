@@ -57,13 +57,13 @@ pub fn init(cx: &mut App) {
 #[cfg(not(feature = "gpu-bots"))]
 pub fn init(_cx: &mut App) {}
 
-/// Paint an avatar's body and parts from its last rendered frame's card stacks, then its
-/// face pass over them.
+/// Paint an avatar's body and parts from its last prepared or rendered frame's card stacks,
+/// then its face pass over them.
 ///
 /// `bounds` is the avatar's layout box (as [`crate::bots::avatar_canvas_bounds`] expects).
 /// Returns false when the window has no custom shaders, when `gpu-bots` is off, or when the
-/// avatar is not on the card path (above the card size limit, before its first render, or
-/// with no prepared card pass). The caller then paints the CPU image.
+/// avatar is not on the card path (above the card size limit, before its first prepare or
+/// render, or with no prepared card pass). The caller then paints the CPU image.
 #[cfg(feature = "gpu-bots")]
 pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avatar) -> bool {
     use std::time::Instant;
