@@ -197,42 +197,49 @@ inline float4 glyph_ink(constant float *d, float2 q) {
 
 fragment float4 glyph_vector_fragment(GlyphVertex in [[stage_in]],
                                       constant float4 *bounds [[buffer(1)]],
-                                      constant float *data [[buffer(4)]]) {
-    (void)bounds;
+                                      constant float *data [[buffer(4)]],
+                                      texture2d<float> mask [[texture(0)]]) {
     constant float *d = data + in.index * kVectorFloats;
     float2 p = in.position.xy;
     float2 q;
     q.x = d[2] * p.x + d[4] * p.y + d[6];
     q.y = d[3] * p.x + d[5] * p.y + d[7];
 
-    int count = int(d[52]);
-    float nearest = 1e9;
-    int winding = 0;
-    for (int i = 0; i < count; i += 1) {
-        int base = kVectorHeader + i * kSegmentFloats;
-        float2 a = float2(d[base], d[base + 1]);
-        float2 b = float2(d[base + 2], d[base + 3]);
-        nearest = min(nearest, segment_distance(q, a, b));
-        // Nonzero winding over every contour of the path.
-        float2 ab = b - a;
-        float2 aq = q - a;
-        float cross = ab.x * aq.y - ab.y * aq.x;
-        if (a.y <= q.y) {
-            if (b.y > q.y && cross > 0.0) {
-                winding += 1;
-            }
-        } else if (b.y <= q.y && cross < 0.0) {
-            winding -= 1;
-        }
-    }
-
     int kind = int(d[0]);
     float coverage;
-    if (kind == 2) {
-        coverage = clamp(0.5 + (d[9] - nearest) * d[8], 0.0, 1.0);
+    if (kind == 2 && d[54] > 0.5) {
+        // A stroke whose coverage tiny-skia rasterized for us, so its stroker, joins, caps
+        // and sub-pixel hairline AA are reproduced exactly.
+        uint2 at = uint2(p - bounds[in.index].xy);
+        coverage = mask.read(at).a;
     } else {
-        bool inside = kind == 1 ? ((winding & 1) != 0) : (winding != 0);
-        coverage = clamp(0.5 + (inside ? 1.0 : -1.0) * nearest * d[8], 0.0, 1.0);
+        int count = int(d[52]);
+        float nearest = 1e9;
+        int winding = 0;
+        for (int i = 0; i < count; i += 1) {
+            int base = kVectorHeader + i * kSegmentFloats;
+            float2 a = float2(d[base], d[base + 1]);
+            float2 b = float2(d[base + 2], d[base + 3]);
+            nearest = min(nearest, segment_distance(q, a, b));
+            // Nonzero winding over every contour of the path.
+            float2 ab = b - a;
+            float2 aq = q - a;
+            float cross = ab.x * aq.y - ab.y * aq.x;
+            if (a.y <= q.y) {
+                if (b.y > q.y && cross > 0.0) {
+                    winding += 1;
+                }
+            } else if (b.y <= q.y && cross < 0.0) {
+                winding -= 1;
+            }
+        }
+
+        if (kind == 2) {
+            coverage = clamp(0.5 + (d[9] - nearest) * d[8], 0.0, 1.0);
+        } else {
+            bool inside = kind == 1 ? ((winding & 1) != 0) : (winding != 0);
+            coverage = clamp(0.5 + (inside ? 1.0 : -1.0) * nearest * d[8], 0.0, 1.0);
+        }
     }
     if (coverage <= 0.0) {
         discard_fragment();

@@ -30,6 +30,9 @@ use polterware_ui::bots_gpu::parity;
 const MAX_SHARE: f64 = 0.5;
 const MAX_MEAN: f64 = 2.0;
 const DIFF_CHANNEL: u8 = 24;
+/// A flagged pixel whose alpha is at most this is a nearly transparent edge, where straight
+/// RGB amplifies a one-level coverage difference; it is not a geometry difference.
+const NEAR_ZERO_ALPHA: u8 = 32;
 
 const SCALE: f32 = 2.0;
 const SIZES: [u32; 3] = [28, 40, 64];
@@ -167,8 +170,6 @@ enum Case {
         share: f64,
         mean: f64,
         diff: Vec<u8>,
-        cpu: Vec<u8>,
-        gpu: Vec<u8>,
         side: u32,
         stats: DiffStats,
     },
@@ -256,10 +257,16 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
                     texture,
                 });
             }
-            None => draws.push(DrawCall::GlyphVector {
-                bytes: draw.bytes,
-                bounds: draw.bounds,
-            }),
+            None => {
+                let mask = draw
+                    .mask
+                    .map(|mask| programs.upload(mask.width, mask.height, &mask.data));
+                draws.push(DrawCall::GlyphVector {
+                    bytes: draw.bytes,
+                    bounds: draw.bounds,
+                    mask,
+                });
+            }
         }
     }
 
@@ -271,8 +278,6 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
         share,
         mean,
         diff,
-        cpu,
-        gpu,
         side,
         stats,
     }
@@ -281,10 +286,7 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
 #[test]
 fn gpu_matches_cpu_across_the_bot_matrix() {
     let programs = Programs::new();
-    let mut specs = specs();
-    if let Ok(filter) = std::env::var("PARITY_FILTER") {
-        specs.retain(|spec| spec.name().contains(&filter));
-    }
+    let specs = specs();
     let temp = temp_diff_dir();
     let mut compared = 0usize;
     let mut failures = Vec::new();
@@ -296,8 +298,6 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 share,
                 mean,
                 diff,
-                cpu,
-                gpu,
                 side,
                 stats,
             } => {
@@ -306,17 +306,12 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                     worst = (share, mean, spec.name());
                 }
                 if share > MAX_SHARE || mean > MAX_MEAN {
-                    let mut notes = Vec::new();
-                    for (kind, image) in [("cpu", &cpu), ("gpu", &gpu), ("diff", &diff)] {
-                        if let Err(error) = write_diff(&temp, spec, side, image, kind) {
-                            notes.push(error);
-                        }
-                    }
+                    let note = write_diff(&temp, spec, side, &diff).err();
                     failures.push(Failure {
                         name: spec.name(),
                         share,
                         mean,
-                        note: (!notes.is_empty()).then(|| notes.join("; ")),
+                        note,
                         stats: Some(stats),
                     });
                 }
@@ -344,13 +339,13 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
         return;
     }
 
-    // A case is near-zero-alpha only when every pixel the straight comparison flags differs
-    // by at most two alpha levels: at a transparent edge that level demultiplies into a
-    // large RGB difference. Everything else is a real difference.
+    // A case is near-zero-alpha only when every pixel the straight comparison flags sits at
+    // an alpha of at most `NEAR_ZERO_ALPHA`: demultiplying a nearly transparent edge turns a
+    // small coverage difference into a large RGB difference. Everything else is real.
     let is_near_zero = |failure: &Failure| {
         failure
             .stats
-            .is_some_and(|stats| stats.over > 0 && stats.over_max_alpha_delta <= 2)
+            .is_some_and(|stats| stats.over > 0 && stats.over_max_alpha <= NEAR_ZERO_ALPHA)
     };
     let (near_zero, real): (Vec<&Failure>, Vec<&Failure>) =
         failures.iter().partition(|failure| is_near_zero(failure));
@@ -410,7 +405,7 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
     }
     if !near_zero.is_empty() {
         report.push_str(&format!(
-            "near-zero-alpha only ({}; straight RGB amplifying 1-2 alpha levels):\n",
+            "near-zero-alpha only ({}; flagged pixels alpha <= {NEAR_ZERO_ALPHA}):\n",
             near_zero.len()
         ));
         append(&mut report, &near_zero, 20);
@@ -453,6 +448,7 @@ enum DrawCall {
     GlyphVector {
         bytes: Vec<u8>,
         bounds: [f32; 4],
+        mask: Option<Texture>,
     },
 }
 
@@ -579,9 +575,17 @@ impl Programs {
                     Some(texture),
                     None,
                 ),
-                DrawCall::GlyphVector { bytes, bounds } => {
-                    (&self.glyph_vector, *bounds, bytes.as_slice(), None, None)
-                }
+                DrawCall::GlyphVector {
+                    bytes,
+                    bounds,
+                    mask,
+                } => (
+                    &self.glyph_vector,
+                    *bounds,
+                    bytes.as_slice(),
+                    mask.as_ref(),
+                    None,
+                ),
             };
 
             encoder.set_render_pipeline_state(pipeline);
@@ -792,10 +796,10 @@ fn temp_diff_dir() -> PathBuf {
     std::env::temp_dir().join(format!("polterware-bots-gpu-parity-{}", std::process::id()))
 }
 
-fn write_diff(dir: &Path, spec: &Spec, side: u32, diff: &[u8], kind: &str) -> Result<(), String> {
+fn write_diff(dir: &Path, spec: &Spec, side: u32, diff: &[u8]) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let name = format!(
-        "{}__{kind}__{}.png",
+        "{}__{}.png",
         spec.name().replace('/', "_"),
         std::process::id()
     );

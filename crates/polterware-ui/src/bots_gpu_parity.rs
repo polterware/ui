@@ -60,6 +60,14 @@ pub enum GlyphShader {
     Vector,
 }
 
+/// A CPU-rasterized stroke coverage mask, bound at texture 0 for vector ops.
+pub struct GlyphMask {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied RGBA; the alpha channel is the coverage.
+    pub data: Vec<u8>,
+}
+
 /// One glyph op packed for its program.
 pub struct GlyphDraw {
     /// The shader instance.
@@ -68,6 +76,8 @@ pub struct GlyphDraw {
     pub bounds: [f32; 4],
     /// Piece image to bind at texture 0, by `(id, generation)`, for image ops.
     pub texture: Option<(u64, u64)>,
+    /// Stroke coverage to bind at texture 0 for masked vector ops.
+    pub mask: Option<GlyphMask>,
     pub shader: GlyphShader,
 }
 
@@ -103,6 +113,11 @@ pub fn glyph_draws(avatar: &Avatar, side: u32, scale: f32) -> Result<Vec<GlyphDr
                     f32::from(bounds.size.height) * scale,
                 ],
                 texture: op.texture,
+                mask: op.mask.map(|mask| GlyphMask {
+                    width: mask.width,
+                    height: mask.height,
+                    data: mask.data,
+                }),
                 shader: match op.shader {
                     crate::bots_gpu_glyph::Shader::Image => GlyphShader::Image,
                     crate::bots_gpu_glyph::Shader::Vector => GlyphShader::Vector,
