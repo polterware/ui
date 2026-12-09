@@ -149,12 +149,26 @@ fn specs() -> Vec<Spec> {
     specs
 }
 
+#[derive(Clone, Copy)]
+struct DiffStats {
+    /// Pixels over the channel threshold.
+    over: usize,
+    /// The largest alpha (CPU or GPU) among those pixels.
+    over_max_alpha: u8,
+    /// The largest alpha difference among those pixels.
+    over_max_alpha_delta: u8,
+    /// The alpha of the pixel with the single largest channel difference.
+    worst_alpha: (u8, u8),
+    worst_delta: u8,
+}
+
 enum Case {
     Compared {
         share: f64,
         mean: f64,
         diff: Vec<u8>,
         side: u32,
+        stats: DiffStats,
     },
     Unsupported(String),
 }
@@ -164,6 +178,7 @@ struct Failure {
     share: f64,
     mean: f64,
     note: Option<String>,
+    stats: Option<DiffStats>,
 }
 
 fn body_texture(
@@ -249,12 +264,13 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
     let gpu_premultiplied = programs.render(side, &draws);
     let cpu = straight(&cpu_premultiplied);
     let gpu = straight(&gpu_premultiplied);
-    let (share, mean, diff) = compare(&cpu, &gpu, side, side);
+    let (share, mean, diff, stats) = compare(&cpu, &gpu, side, side);
     Case::Compared {
         share,
         mean,
         diff,
         side,
+        stats,
     }
 }
 
@@ -274,6 +290,7 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 mean,
                 diff,
                 side,
+                stats,
             } => {
                 compared += 1;
                 if share > worst.0 || (share == worst.0 && mean > worst.1) {
@@ -286,6 +303,7 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                         share,
                         mean,
                         note,
+                        stats: Some(stats),
                     });
                 }
             }
@@ -294,6 +312,7 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 share: 100.0,
                 mean: 255.0,
                 note: Some(error),
+                stats: None,
             }),
         }
     }
@@ -311,34 +330,76 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
         return;
     }
 
-    let mut worst_failures = failures.iter().collect::<Vec<_>>();
-    worst_failures.sort_by(|a, b| {
-        b.share
-            .partial_cmp(&a.share)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(
-                b.mean
-                    .partial_cmp(&a.mean)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
-    });
+    // A case is near-zero-alpha only when every pixel the straight comparison flags differs
+    // by at most two alpha levels: at a transparent edge that level demultiplies into a
+    // large RGB difference. Everything else is a real difference.
+    let is_near_zero = |failure: &Failure| {
+        failure
+            .stats
+            .is_some_and(|stats| stats.over > 0 && stats.over_max_alpha_delta <= 2)
+    };
+    let (near_zero, real): (Vec<&Failure>, Vec<&Failure>) =
+        failures.iter().partition(|failure| is_near_zero(failure));
+    let sort = |failures: &mut Vec<&Failure>| {
+        failures.sort_by(|a, b| {
+            b.share
+                .partial_cmp(&a.share)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(
+                    b.mean
+                        .partial_cmp(&a.mean)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+        });
+    };
+    let mut real = real;
+    let mut near_zero = near_zero;
+    sort(&mut real);
+    sort(&mut near_zero);
+
     let mut report = format!(
-        "bots GPU parity: {} of {} cases exceed share <= {MAX_SHARE}% and mean <= {MAX_MEAN} levels\n",
+        "bots GPU parity: {} of {} cases exceed share <= {MAX_SHARE}% and mean <= {MAX_MEAN} levels \
+         ({} real, {} near-zero-alpha)\n",
         failures.len(),
-        specs.len()
+        specs.len(),
+        real.len(),
+        near_zero.len()
     );
-    for failure in worst_failures.iter().take(20) {
-        report.push_str(&format!(
-            "  {} share={:.3}% mean={:.3}",
-            failure.name, failure.share, failure.mean
-        ));
-        if let Some(note) = &failure.note {
-            report.push_str(&format!(" ({note})"));
+    let append = |report: &mut String, failures: &[&Failure], limit: usize| {
+        for failure in failures.iter().take(limit) {
+            report.push_str(&format!(
+                "  {} share={:.3}% mean={:.3}",
+                failure.name, failure.share, failure.mean
+            ));
+            if let Some(stats) = failure.stats {
+                report.push_str(&format!(
+                    " alpha=({}, {}) alpha-delta<={} over-alpha<={} delta={}",
+                    stats.worst_alpha.0,
+                    stats.worst_alpha.1,
+                    stats.over_max_alpha_delta,
+                    stats.over_max_alpha,
+                    stats.worst_delta
+                ));
+            }
+            if let Some(note) = &failure.note {
+                report.push_str(&format!(" ({note})"));
+            }
+            report.push('\n');
         }
-        report.push('\n');
+        if failures.len() > limit {
+            report.push_str(&format!("  ... {} more\n", failures.len() - limit));
+        }
+    };
+    if !real.is_empty() {
+        report.push_str(&format!("real differences ({}):\n", real.len()));
+        append(&mut report, &real, 20);
     }
-    if failures.len() > 20 {
-        report.push_str(&format!("  ... {} more\n", failures.len() - 20));
+    if !near_zero.is_empty() {
+        report.push_str(&format!(
+            "near-zero-alpha only ({}; straight RGB amplifying 1-2 alpha levels):\n",
+            near_zero.len()
+        ));
+        append(&mut report, &near_zero, 20);
     }
     if temp.is_dir() {
         report.push_str(&format!("PNG diffs: {}\n", temp.display()));
@@ -666,12 +727,20 @@ fn straight(premultiplied: &[u8]) -> Vec<u8> {
 }
 
 /// The `bot-avatar/examples/parity.rs` metric: share of pixels whose largest channel differs
-/// by more than 24 (percent) and the mean of those largest differences (levels).
-fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8>) {
+/// by more than 24 (percent) and the mean of those largest differences (levels), plus the
+/// alpha of the pixels the straight comparison flags.
+fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8>, DiffStats) {
     assert_eq!(cpu.len(), gpu.len(), "frame sizes");
     let mut count = 0u64;
     let mut sum = 0u64;
     let mut diff = vec![0u8; cpu.len()];
+    let mut stats = DiffStats {
+        over: 0,
+        over_max_alpha: 0,
+        over_max_alpha_delta: 0,
+        worst_alpha: (0, 0),
+        worst_delta: 0,
+    };
     for ((a, b), out) in cpu
         .chunks_exact(4)
         .zip(gpu.chunks_exact(4))
@@ -684,11 +753,25 @@ fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8
             largest = largest.max(delta);
         }
         out[3] = 255;
+        if largest > stats.worst_delta {
+            stats.worst_delta = largest;
+            stats.worst_alpha = (a[3], b[3]);
+        }
+        if largest > DIFF_CHANNEL {
+            stats.over += 1;
+            stats.over_max_alpha = stats.over_max_alpha.max(a[3].max(b[3]));
+            stats.over_max_alpha_delta = stats.over_max_alpha_delta.max(a[3].abs_diff(b[3]));
+        }
         count += u64::from(largest > DIFF_CHANNEL);
         sum += u64::from(largest);
     }
     let pixels = f64::from(width) * f64::from(height);
-    (count as f64 * 100.0 / pixels, sum as f64 / pixels, diff)
+    (
+        count as f64 * 100.0 / pixels,
+        sum as f64 / pixels,
+        diff,
+        stats,
+    )
 }
 
 fn temp_diff_dir() -> PathBuf {

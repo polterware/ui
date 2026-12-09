@@ -345,14 +345,9 @@ mod imp {
         push_f32(&mut floats, width);
         push_f32(&mut floats, height);
         push_f32(&mut floats, alpha);
-        push_f32(
-            &mut floats,
-            if sampling == GlyphSampling::Nearest {
-                0.0
-            } else {
-                1.0
-            },
-        );
+        let nearest =
+            nearest_image_sampling(inverse, rect, [pixmap.width(), pixmap.height()], sampling);
+        push_f32(&mut floats, if nearest { 0.0 } else { 1.0 });
         push_f32(&mut floats, f64::from(pixmap.width()));
         push_f32(&mut floats, f64::from(pixmap.height()));
         push_f32(&mut floats, scale_of(device));
@@ -365,6 +360,35 @@ mod imp {
             texture: Some((image_id, generation)),
             shader: Shader::Image,
         })
+    }
+
+    /// Whether a piece must sample nearest, with the rule tiny-skia uses for `drawImage`.
+    ///
+    /// tiny-skia forces nearest when the pattern's net transform is a translate (no scale and
+    /// no skew): the piece is drawn one-to-one. The net destination-to-texture linear part is
+    /// `diag(texture size / rect size) * inverse(device)`; near an identity there, blending
+    /// texels would differ from the CPU's snapped sample. At any other scale or skew the pass'
+    /// own filter stands.
+    fn nearest_image_sampling(
+        inverse: [f64; 6],
+        rect: [f64; 4],
+        size: [u32; 2],
+        sampling: GlyphSampling,
+    ) -> bool {
+        if sampling == GlyphSampling::Nearest {
+            return true;
+        }
+        let (width, height) = (rect[2], rect[3]);
+        if width <= 0.0 || height <= 0.0 {
+            return false;
+        }
+        let sx = f64::from(size[0]) / width;
+        let sy = f64::from(size[1]) / height;
+        let near = |value: f64, target: f64| (value - target).abs() <= 1e-4;
+        near(sx * inverse[0], 1.0)
+            && near(sy * inverse[3], 1.0)
+            && near(sx * inverse[2], 0.0)
+            && near(sy * inverse[1], 0.0)
     }
 
     /// Pack one stroke (`width = Some`) or fill (`width = None`).
@@ -932,6 +956,46 @@ mod imp {
             assert_eq!(values[15], 1.0);
             assert!((values[16] + std::f32::consts::FRAC_PI_2).abs() < 1e-4);
             assert!((values[18] - 40.0).abs() < 1e-4);
+        }
+
+        #[test]
+        fn a_one_to_one_piece_samples_nearest() {
+            // 26 texture pixels over a 46.43-unit rect at inverse scale 1.7857 is exactly
+            // one device pixel per texel: tiny-skia snaps this piece instead of blending it.
+            let inverse = [
+                1.7857142857142856,
+                0.0,
+                0.0,
+                1.7857142857142856,
+                -75.0,
+                -59.0,
+            ];
+            let rect = [
+                -23.21428571428571,
+                -6.428571428571431,
+                46.42857142857142,
+                14.285714285714285,
+            ];
+            assert!(nearest_image_sampling(
+                inverse,
+                rect,
+                [26, 8],
+                GlyphSampling::Bilinear
+            ));
+            // A different scale keeps the pass' bilinear filter.
+            assert!(!nearest_image_sampling(
+                inverse,
+                [-10.0, -10.0, 20.0, 20.0],
+                [26, 8],
+                GlyphSampling::Bilinear
+            ));
+            // A skew is not a translate either.
+            assert!(!nearest_image_sampling(
+                [1.0, 0.0, 0.25, 1.0, 0.0, 0.0],
+                [-10.0, -10.0, 20.0, 20.0],
+                [20, 20],
+                GlyphSampling::Bilinear
+            ));
         }
 
         #[test]
