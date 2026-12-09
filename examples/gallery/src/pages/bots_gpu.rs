@@ -1,5 +1,5 @@
-//! Bots on the CPU and on the GPU side by side, for the four classic kinds in three states,
-//! then each glyph state the shaders port at three moments.
+//! Bots on the CPU and on the GPU side by side, in their states, expressions, and looks,
+//! beside each glyph state the shaders port at three moments.
 //!
 //! Each pair is the same avatar at the same time: the left one is the CPU card-stack blit
 //! painted as an image, the right one goes through `paint_bot_gpu`'s custom shaders. Without
@@ -13,7 +13,7 @@ use gpui::{
     IntoElement, LayoutId, Pixels, RenderImage, SharedString, Style, Window, div, prelude::*, px,
 };
 use polterware_ui::bots::{
-    Avatar, BotAvatarState, BotAvatarType, avatar_canvas_bounds,
+    Avatar, BotAvatarState, BotAvatarType, Expression, Look, MascotMood, avatar_canvas_bounds,
     render_image_from_rgba_premultiplied,
 };
 use polterware_ui::bots_gpu::paint_bot_gpu;
@@ -23,7 +23,7 @@ use super::super::Example;
 /// The moment every card-stack preview is drawn at: settled, before the first blink.
 const PREVIEW_SECONDS: f64 = 0.6;
 const SIZE_PX: f32 = 40.0;
-/// The glyph rows are smaller so every state and kind fits in one capture.
+/// The glyph rows are smaller so every state and kind fits beside the face rows.
 const GLYPH_SIZE_PX: f32 = 26.0;
 
 /// One avatar, painted by the CPU path or handed to the GPU path.
@@ -31,6 +31,9 @@ struct Preview {
     id: ElementId,
     kind: BotAvatarType,
     state: BotAvatarState,
+    expression: Option<Expression>,
+    look: Option<Look>,
+    mascot: Option<MascotMood>,
     gpu: bool,
     size_px: f32,
     seconds: f64,
@@ -44,10 +47,28 @@ struct Held {
 }
 
 impl Held {
-    fn new(kind: BotAvatarType, state: BotAvatarState, size_px: f32, scale: f32) -> Self {
+    fn new(
+        kind: BotAvatarType,
+        state: BotAvatarState,
+        expression: Option<Expression>,
+        look: Option<Look>,
+        mascot: Option<MascotMood>,
+        size_px: f32,
+        scale: f32,
+    ) -> Self {
         let raster = size_px.round().max(1.0) as u32;
+        let mut avatar = match mascot {
+            Some(mood) => Avatar::mascot(mood, raster, scale),
+            None => Avatar::new(kind, state, raster, scale),
+        };
+        if let Some(expression) = expression {
+            avatar.set_expression(Some(expression), false);
+        }
+        if let Some(look) = look {
+            avatar.look(look);
+        }
         Self {
-            avatar: Avatar::new(kind, state, raster, scale),
+            avatar,
             image: None,
             scale_bits: scale.to_bits(),
         }
@@ -118,11 +139,14 @@ impl Element for Preview {
         let size_px = self.size_px;
         let kind = self.kind;
         let state = self.state;
+        let expression = self.expression;
+        let look = self.look;
+        let mascot = self.mascot;
         let seconds = self.seconds;
         window.with_element_state(id, |slot: Option<Held>, window| {
             let mut held = match slot {
                 Some(held) if held.scale_bits == scale.to_bits() => held,
-                _ => Held::new(kind, state, size_px, scale),
+                _ => Held::new(kind, state, expression, look, mascot, size_px, scale),
             };
             if gpu {
                 held.avatar.render(seconds);
@@ -147,25 +171,88 @@ impl Element for Preview {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn preview(
+    kind: BotAvatarType,
+    state: BotAvatarState,
+    expression: Option<Expression>,
+    look: Option<Look>,
+    mascot: Option<MascotMood>,
+    gpu: bool,
+    row: usize,
+) -> Preview {
+    Preview {
+        id: ElementId::from(SharedString::from(format!(
+            "bots-gpu-{}-{}-{}-{}-{}-{}-{row}",
+            kind.as_str(),
+            state.as_str(),
+            expression.map_or("state", Expression::as_str),
+            look.map_or("center", |look| match look {
+                Look::Center => "center",
+                Look::Left => "left",
+                Look::Right => "right",
+                Look::Up => "up",
+                Look::Down => "down",
+            }),
+            mascot.map_or("avatar", |mood| match mood {
+                MascotMood::Sleeping => "mascot-sleeping",
+                MascotMood::Sad => "mascot-sad",
+                MascotMood::Lost => "mascot-lost",
+                MascotMood::Awake => "mascot-awake",
+            }),
+            if gpu { "gpu" } else { "cpu" }
+        ))),
+        kind,
+        state,
+        expression,
+        look,
+        mascot,
+        gpu,
+        size_px: SIZE_PX,
+        seconds: PREVIEW_SECONDS,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pair(
+    kind: BotAvatarType,
+    state: BotAvatarState,
+    expression: Option<Expression>,
+    look: Option<Look>,
+    mascot: Option<MascotMood>,
+    row: usize,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(preview(kind, state, expression, look, mascot, false, row))
+        .child(preview(kind, state, expression, look, mascot, true, row))
+        .into_any_element()
+}
+
+/// One glyph state at one moment, smaller than the face rows.
+fn glyph_preview(
     kind: BotAvatarType,
     state: BotAvatarState,
     gpu: bool,
     row: usize,
-    size_px: f32,
     seconds: f64,
 ) -> Preview {
     Preview {
         id: ElementId::from(SharedString::from(format!(
-            "bots-gpu-{}-{}-{}-{row}-{seconds}",
+            "bots-gpu-glyph-{}-{}-{}-{row}-{seconds}",
             kind.as_str(),
             state.as_str(),
             if gpu { "gpu" } else { "cpu" }
         ))),
         kind,
         state,
+        expression: None,
+        look: None,
+        mascot: None,
         gpu,
-        size_px,
+        size_px: GLYPH_SIZE_PX,
         seconds,
     }
 }
@@ -200,8 +287,8 @@ fn glyph_rows() -> Vec<AnyElement> {
                     .into_iter()
                     .flat_map(|seconds| {
                         [
-                            preview(*kind, *state, false, row, GLYPH_SIZE_PX, seconds),
-                            preview(*kind, *state, true, row, GLYPH_SIZE_PX, seconds),
+                            glyph_preview(*kind, *state, false, row, seconds),
+                            glyph_preview(*kind, *state, true, row, seconds),
                         ]
                     })
                     .collect::<Vec<_>>();
@@ -228,19 +315,13 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
         BotAvatarState::Default,
         BotAvatarState::Sleeping,
     ];
-    let rows = BotAvatarType::CLASSIC[..4]
+    let state_rows = BotAvatarType::CLASSIC[..4]
         .iter()
         .enumerate()
         .map(|(row, kind)| {
-            let pairs = states.iter().map(|state| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(preview(*kind, *state, false, row, SIZE_PX, PREVIEW_SECONDS))
-                    .child(preview(*kind, *state, true, row, SIZE_PX, PREVIEW_SECONDS))
-                    .into_any_element()
-            });
+            let pairs = states
+                .iter()
+                .map(|state| pair(*kind, *state, None, None, None, row));
             div()
                 .flex()
                 .items_center()
@@ -248,13 +329,78 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
                 .children(pairs)
                 .into_any_element()
         });
+    let expressions = [
+        Expression::Wink,
+        Expression::Happy,
+        Expression::Sad,
+        Expression::Dizzy,
+    ];
+    let expression_row = div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .children(expressions.iter().map(|expression| {
+            pair(
+                BotAvatarType::Clover,
+                BotAvatarState::Happy,
+                Some(*expression),
+                None,
+                None,
+                100,
+            )
+        }))
+        .into_any_element();
+    let looks = [Look::Left, Look::Up, Look::Right, Look::Down];
+    let look_row = div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .children(looks.iter().map(|look| {
+            pair(
+                BotAvatarType::Clover,
+                BotAvatarState::Default,
+                None,
+                Some(*look),
+                None,
+                200,
+            )
+        }))
+        .into_any_element();
+    let mouth_row = div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .children(
+            [MascotMood::Sad, MascotMood::Awake]
+                .into_iter()
+                .map(|mood| {
+                    pair(
+                        BotAvatarType::Ghost,
+                        BotAvatarState::Default,
+                        None,
+                        None,
+                        Some(mood),
+                        300,
+                    )
+                }),
+        )
+        .into_any_element();
     vec![
         div()
             .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .children(rows)
-            .children(glyph_rows())
+            .items_start()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .children(state_rows)
+                    .child(expression_row)
+                    .child(look_row)
+                    .child(mouth_row),
+            )
+            .child(div().flex().flex_col().gap(px(10.0)).children(glyph_rows()))
             .into_any_element(),
     ]
 }
@@ -262,8 +408,8 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
 pub fn examples() -> Vec<Example> {
     vec![Example {
         slug: "bots-gpu",
-        title: "CPU and GPU card stacks and glyphs, each kind in its states",
-        height: 496.0,
+        title: "CPU and GPU card stacks, faces, expressions, looks, and glyphs",
+        height: 392.0,
         render: page,
     }]
 }
