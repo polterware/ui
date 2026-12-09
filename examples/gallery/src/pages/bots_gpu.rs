@@ -1,7 +1,7 @@
-//! Bots on the CPU and on the GPU side by side, for the four classic kinds in three states.
+//! Bots on the CPU and on the GPU side by side, in their states, expressions, and looks.
 //!
 //! Each pair is the same avatar at the same time: the left one is the CPU card-stack blit
-//! painted as an image, the right one goes through `paint_bot_gpu`'s custom shader. Without
+//! painted as an image, the right one goes through `paint_bot_gpu`'s custom shaders. Without
 //! the `gpu-bots` feature the right one falls back to the same CPU image, so the page still
 //! builds and shows the reference twice.
 
@@ -12,7 +12,7 @@ use gpui::{
     IntoElement, LayoutId, Pixels, RenderImage, SharedString, Style, Window, div, prelude::*, px,
 };
 use polterware_ui::bots::{
-    Avatar, BotAvatarState, BotAvatarType, avatar_canvas_bounds,
+    Avatar, BotAvatarState, BotAvatarType, Expression, Look, MascotMood, avatar_canvas_bounds,
     render_image_from_rgba_premultiplied,
 };
 use polterware_ui::bots_gpu::paint_bot_gpu;
@@ -28,6 +28,9 @@ struct Preview {
     id: ElementId,
     kind: BotAvatarType,
     state: BotAvatarState,
+    expression: Option<Expression>,
+    look: Option<Look>,
+    mascot: Option<MascotMood>,
     gpu: bool,
     size_px: f32,
 }
@@ -40,10 +43,28 @@ struct Held {
 }
 
 impl Held {
-    fn new(kind: BotAvatarType, state: BotAvatarState, size_px: f32, scale: f32) -> Self {
+    fn new(
+        kind: BotAvatarType,
+        state: BotAvatarState,
+        expression: Option<Expression>,
+        look: Option<Look>,
+        mascot: Option<MascotMood>,
+        size_px: f32,
+        scale: f32,
+    ) -> Self {
         let raster = size_px.round().max(1.0) as u32;
+        let mut avatar = match mascot {
+            Some(mood) => Avatar::mascot(mood, raster, scale),
+            None => Avatar::new(kind, state, raster, scale),
+        };
+        if let Some(expression) = expression {
+            avatar.set_expression(Some(expression), false);
+        }
+        if let Some(look) = look {
+            avatar.look(look);
+        }
         Self {
-            avatar: Avatar::new(kind, state, raster, scale),
+            avatar,
             image: None,
             scale_bits: scale.to_bits(),
         }
@@ -114,10 +135,13 @@ impl Element for Preview {
         let size_px = self.size_px;
         let kind = self.kind;
         let state = self.state;
+        let expression = self.expression;
+        let look = self.look;
+        let mascot = self.mascot;
         window.with_element_state(id, |slot: Option<Held>, window| {
             let mut held = match slot {
                 Some(held) if held.scale_bits == scale.to_bits() => held,
-                _ => Held::new(kind, state, size_px, scale),
+                _ => Held::new(kind, state, expression, look, mascot, size_px, scale),
             };
             if gpu {
                 held.avatar.render(PREVIEW_SECONDS);
@@ -142,19 +166,63 @@ impl Element for Preview {
     }
 }
 
-fn preview(kind: BotAvatarType, state: BotAvatarState, gpu: bool, row: usize) -> Preview {
+#[allow(clippy::too_many_arguments)]
+fn preview(
+    kind: BotAvatarType,
+    state: BotAvatarState,
+    expression: Option<Expression>,
+    look: Option<Look>,
+    mascot: Option<MascotMood>,
+    gpu: bool,
+    row: usize,
+) -> Preview {
     Preview {
         id: ElementId::from(SharedString::from(format!(
-            "bots-gpu-{}-{}-{}-{row}",
+            "bots-gpu-{}-{}-{}-{}-{}-{}-{row}",
             kind.as_str(),
             state.as_str(),
+            expression.map_or("state", Expression::as_str),
+            look.map_or("center", |look| match look {
+                Look::Center => "center",
+                Look::Left => "left",
+                Look::Right => "right",
+                Look::Up => "up",
+                Look::Down => "down",
+            }),
+            mascot.map_or("avatar", |mood| match mood {
+                MascotMood::Sleeping => "mascot-sleeping",
+                MascotMood::Sad => "mascot-sad",
+                MascotMood::Lost => "mascot-lost",
+                MascotMood::Awake => "mascot-awake",
+            }),
             if gpu { "gpu" } else { "cpu" }
         ))),
         kind,
         state,
+        expression,
+        look,
+        mascot,
         gpu,
         size_px: SIZE_PX,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pair(
+    kind: BotAvatarType,
+    state: BotAvatarState,
+    expression: Option<Expression>,
+    look: Option<Look>,
+    mascot: Option<MascotMood>,
+    row: usize,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(preview(kind, state, expression, look, mascot, false, row))
+        .child(preview(kind, state, expression, look, mascot, true, row))
+        .into_any_element()
 }
 
 fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
@@ -163,19 +231,13 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
         BotAvatarState::Default,
         BotAvatarState::Sleeping,
     ];
-    let rows = BotAvatarType::CLASSIC[..4]
+    let state_rows = BotAvatarType::CLASSIC[..4]
         .iter()
         .enumerate()
         .map(|(row, kind)| {
-            let pairs = states.iter().map(|state| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(preview(*kind, *state, false, row))
-                    .child(preview(*kind, *state, true, row))
-                    .into_any_element()
-            });
+            let pairs = states
+                .iter()
+                .map(|state| pair(*kind, *state, None, None, None, row));
             div()
                 .flex()
                 .items_center()
@@ -183,12 +245,71 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
                 .children(pairs)
                 .into_any_element()
         });
+    let expressions = [
+        Expression::Wink,
+        Expression::Happy,
+        Expression::Sad,
+        Expression::Dizzy,
+    ];
+    let expression_row = div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .children(expressions.iter().map(|expression| {
+            pair(
+                BotAvatarType::Clover,
+                BotAvatarState::Happy,
+                Some(*expression),
+                None,
+                None,
+                100,
+            )
+        }))
+        .into_any_element();
+    let looks = [Look::Left, Look::Up, Look::Right, Look::Down];
+    let look_row = div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .children(looks.iter().map(|look| {
+            pair(
+                BotAvatarType::Clover,
+                BotAvatarState::Default,
+                None,
+                Some(*look),
+                None,
+                200,
+            )
+        }))
+        .into_any_element();
+    let mouth_row = div()
+        .flex()
+        .items_center()
+        .gap(px(20.0))
+        .children(
+            [MascotMood::Sad, MascotMood::Awake]
+                .into_iter()
+                .map(|mood| {
+                    pair(
+                        BotAvatarType::Ghost,
+                        BotAvatarState::Default,
+                        None,
+                        None,
+                        Some(mood),
+                        300,
+                    )
+                }),
+        )
+        .into_any_element();
     vec![
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .children(rows)
+            .children(state_rows)
+            .child(expression_row)
+            .child(look_row)
+            .child(mouth_row)
             .into_any_element(),
     ]
 }
@@ -196,8 +317,8 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
 pub fn examples() -> Vec<Example> {
     vec![Example {
         slug: "bots-gpu",
-        title: "CPU and GPU card stacks, each kind in three states",
-        height: 280.0,
+        title: "CPU and GPU card stacks, face paints, expressions, looks, and the mouth",
+        height: 500.0,
         render: page,
     }]
 }

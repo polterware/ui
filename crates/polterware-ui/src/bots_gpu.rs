@@ -9,8 +9,8 @@
 //!
 //! Look: the same card stacks the CPU path draws, so the picture does not change; only the
 //! rasterizer does. Behavior: gpui's custom-shader primitive (`ShaderDesc`, `paint_shader`),
-//! whose fragment is scissored to the content mask. T4b and T4c move the face and glyph onto
-//! the GPU; until then the face pass is replayed into a transparent pixmap over the body.
+//! whose fragment is scissored to the content mask. The face pass goes through
+//! `bots_gpu_face`; T4c moves the glyph onto the GPU.
 //!
 //! Without `gpu-bots` the module still exists for callers: [`paint_bot_gpu`] returns false, so
 //! they take the CPU path.
@@ -18,6 +18,9 @@
 use gpui::{App, Bounds, Pixels, Window};
 
 use crate::bots::Avatar;
+
+#[path = "bots_gpu_face.rs"]
+mod bots_gpu_face;
 
 /// The registered shader, once [`init`] has run.
 #[cfg(feature = "gpu-bots")]
@@ -38,6 +41,7 @@ pub fn init(cx: &mut App) {
             instance_size: INSTANCE_SIZE,
         })
     });
+    bots_gpu_face::init(cx);
 }
 
 /// Nothing to register without the feature.
@@ -55,10 +59,8 @@ pub fn init(_cx: &mut App) {}
 pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avatar) -> bool {
     use std::time::Instant;
 
-    use bot_avatar::canvas::Canvas2D;
-    use bot_avatar::draw_face_pass;
     use bot_avatar::plastic_cap::CardStack;
-    use gpui::{Corners, point, px, size};
+    use gpui::{point, px, size};
 
     if !window.supports_custom_shaders() {
         return false;
@@ -161,19 +163,9 @@ pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avata
         painted = true;
     }
 
-    // The body is drawn; the face is still a CPU pass. It is the only pass bot-avatar exposes
-    // for replay: the glyph frame is private (no accessor, and `bake_part` is private), so a
-    // glyph still belongs to the CPU image until T4c adds that seam. T4b moves the face.
-    if painted && let Some(pass) = avatar.face_pass() {
-        let mut canvas = Canvas2D::new(side, side);
-        draw_face_pass(pass, &mut canvas);
-        if let Some(image) = crate::bots::render_image_from_rgba_premultiplied(
-            side,
-            side,
-            canvas.pixmap.data().to_vec(),
-        ) {
-            let _ = window.paint_image(quad, Corners::all(px(0.0)), image, 0, false);
-        }
+    // The body is drawn; the face pass goes through its own shader over it.
+    if painted {
+        bots_gpu_face::paint_face(window, quad, avatar);
     }
 
     WINDOW_TEXTURES.with(|caches| {

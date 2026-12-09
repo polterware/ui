@@ -24,9 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use bot_avatar::Avatar;
 pub use bot_avatar::types::{BotAvatarState, BotAvatarType};
-use bot_avatar::{Calm, MascotMood, Poke, kind_for_agent, spin_time_at, state_for_status};
+pub use bot_avatar::{Avatar, Expression, Look, MascotMood};
+use bot_avatar::{Calm, Poke, kind_for_agent, spin_time_at, state_for_status};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Corners, ElementId, EntityId, GlobalElementId, Hitbox, HitboxBehavior,
