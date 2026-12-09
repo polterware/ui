@@ -167,6 +167,8 @@ enum Case {
         share: f64,
         mean: f64,
         diff: Vec<u8>,
+        cpu: Vec<u8>,
+        gpu: Vec<u8>,
         side: u32,
         stats: DiffStats,
     },
@@ -269,6 +271,8 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
         share,
         mean,
         diff,
+        cpu,
+        gpu,
         side,
         stats,
     }
@@ -277,7 +281,10 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
 #[test]
 fn gpu_matches_cpu_across_the_bot_matrix() {
     let programs = Programs::new();
-    let specs = specs();
+    let mut specs = specs();
+    if let Ok(filter) = std::env::var("PARITY_FILTER") {
+        specs.retain(|spec| spec.name().contains(&filter));
+    }
     let temp = temp_diff_dir();
     let mut compared = 0usize;
     let mut failures = Vec::new();
@@ -289,6 +296,8 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 share,
                 mean,
                 diff,
+                cpu,
+                gpu,
                 side,
                 stats,
             } => {
@@ -297,12 +306,17 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                     worst = (share, mean, spec.name());
                 }
                 if share > MAX_SHARE || mean > MAX_MEAN {
-                    let note = write_diff(&temp, spec, side, &diff).err();
+                    let mut notes = Vec::new();
+                    for (kind, image) in [("cpu", &cpu), ("gpu", &gpu), ("diff", &diff)] {
+                        if let Err(error) = write_diff(&temp, spec, side, image, kind) {
+                            notes.push(error);
+                        }
+                    }
                     failures.push(Failure {
                         name: spec.name(),
                         share,
                         mean,
-                        note,
+                        note: (!notes.is_empty()).then(|| notes.join("; ")),
                         stats: Some(stats),
                     });
                 }
@@ -778,12 +792,11 @@ fn temp_diff_dir() -> PathBuf {
     std::env::temp_dir().join(format!("polterware-bots-gpu-parity-{}", std::process::id()))
 }
 
-fn write_diff(dir: &Path, spec: &Spec, side: u32, diff: &[u8]) -> Result<(), String> {
+fn write_diff(dir: &Path, spec: &Spec, side: u32, diff: &[u8], kind: &str) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let name = format!(
-        "{}__{}__{}.png",
+        "{}__{kind}__{}.png",
         spec.name().replace('/', "_"),
-        spec.label,
         std::process::id()
     );
     let file = fs::File::create(dir.join(name)).map_err(|error| error.to_string())?;

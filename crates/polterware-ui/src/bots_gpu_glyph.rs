@@ -391,6 +391,26 @@ mod imp {
             && near(sy * inverse[1], 0.0)
     }
 
+    /// tiny-skia's `treat_as_hairline`: whether a stroke becomes a one-pixel line, and the
+    /// opacity its width contributes. The width's transformed half-vectors are measured with
+    /// Skia's fast length (`max + 0.5 * min`); both must be at most one device pixel.
+    fn hairline_coverage(device: [f64; 6], width: f64) -> Option<f64> {
+        if width == 0.0 {
+            return Some(1.0);
+        }
+        if width < 0.0 {
+            return None;
+        }
+        let fast_len = |x: f64, y: f64| {
+            let (x, y) = (x.abs(), y.abs());
+            let (long, short) = if x < y { (y, x) } else { (x, y) };
+            long + short * 0.5
+        };
+        let len0 = fast_len(device[0] * width, device[1] * width);
+        let len1 = fast_len(device[2] * width, device[3] * width);
+        (len0 <= 1.0 && len1 <= 1.0).then_some((len0 + len1) * 0.5)
+    }
+
     /// Pack one stroke (`width = Some`) or fill (`width = None`).
     #[allow(clippy::too_many_arguments)]
     fn pack_vector(
@@ -421,7 +441,16 @@ mod imp {
         let ink = pack_ink(ink)?;
 
         let device_scale = scale_of(device);
-        let half_width = width.map_or(0.0, |width| width * 0.5);
+        // tiny-skia turns a stroke whose device width is at most one pixel into an
+        // anti-aliased hairline: a one-pixel line whose paint opacity is scaled by the
+        // width. Pack that as a half-pixel SDF plus the scaled alpha.
+        let (half_width, alpha) = match width {
+            Some(width) => match hairline_coverage(device, width) {
+                Some(coverage) => (0.5 / device_scale, alpha * coverage),
+                None => (width * 0.5, alpha),
+            },
+            None => (0.0, alpha),
+        };
         let pad = half_width * device_scale + 2.0;
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
@@ -996,6 +1025,20 @@ mod imp {
                 [20, 20],
                 GlyphSampling::Bilinear
             ));
+        }
+
+        #[test]
+        fn a_subpixel_stroke_becomes_a_hairline() {
+            // A 1.2-unit stroke at 0.8 device scale is 0.96px: tiny-skia's fast length on both
+            // axes is under one, so it hairline-strokes with 0.96 opacity.
+            let device = [0.8, 0.0, 0.0, 0.8, 10.0, 20.0];
+            let coverage = hairline_coverage(device, 1.2).expect("hairline");
+            assert!((coverage - 0.96).abs() < 1e-9);
+            // Two device pixels is a normal stroked path.
+            assert!(hairline_coverage(device, 2.5).is_none());
+            // A skew keeps the fast lengths apart, as tiny-skia does.
+            let skewed = [0.8, 0.0, 0.6, 0.8, 0.0, 0.0];
+            assert!(hairline_coverage(skewed, 1.0).is_none());
         }
 
         #[test]
