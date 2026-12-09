@@ -1,7 +1,8 @@
-//! Bots on the CPU and on the GPU side by side, for the four classic kinds in three states.
+//! Bots on the CPU and on the GPU side by side, for the four classic kinds in three states,
+//! then each glyph state the shaders port at three moments.
 //!
 //! Each pair is the same avatar at the same time: the left one is the CPU card-stack blit
-//! painted as an image, the right one goes through `paint_bot_gpu`'s custom shader. Without
+//! painted as an image, the right one goes through `paint_bot_gpu`'s custom shaders. Without
 //! the `gpu-bots` feature the right one falls back to the same CPU image, so the page still
 //! builds and shows the reference twice.
 
@@ -19,9 +20,11 @@ use polterware_ui::bots_gpu::paint_bot_gpu;
 
 use super::super::Example;
 
-/// The moment every preview is drawn at: settled, before the first blink.
+/// The moment every card-stack preview is drawn at: settled, before the first blink.
 const PREVIEW_SECONDS: f64 = 0.6;
 const SIZE_PX: f32 = 40.0;
+/// The glyph rows are smaller so every state and kind fits in one capture.
+const GLYPH_SIZE_PX: f32 = 26.0;
 
 /// One avatar, painted by the CPU path or handed to the GPU path.
 struct Preview {
@@ -30,6 +33,7 @@ struct Preview {
     state: BotAvatarState,
     gpu: bool,
     size_px: f32,
+    seconds: f64,
 }
 
 /// The avatar and the image last built from it.
@@ -114,19 +118,20 @@ impl Element for Preview {
         let size_px = self.size_px;
         let kind = self.kind;
         let state = self.state;
+        let seconds = self.seconds;
         window.with_element_state(id, |slot: Option<Held>, window| {
             let mut held = match slot {
                 Some(held) if held.scale_bits == scale.to_bits() => held,
                 _ => Held::new(kind, state, size_px, scale),
             };
             if gpu {
-                held.avatar.render(PREVIEW_SECONDS);
+                held.avatar.render(seconds);
                 if paint_bot_gpu(window, bounds, &held.avatar) {
                     return ((), held);
                 }
             }
             if held.image.is_none() {
-                let pixmap = held.avatar.render(PREVIEW_SECONDS);
+                let pixmap = held.avatar.render(seconds);
                 held.image = render_image_from_rgba_premultiplied(
                     pixmap.width(),
                     pixmap.height(),
@@ -142,10 +147,17 @@ impl Element for Preview {
     }
 }
 
-fn preview(kind: BotAvatarType, state: BotAvatarState, gpu: bool, row: usize) -> Preview {
+fn preview(
+    kind: BotAvatarType,
+    state: BotAvatarState,
+    gpu: bool,
+    row: usize,
+    size_px: f32,
+    seconds: f64,
+) -> Preview {
     Preview {
         id: ElementId::from(SharedString::from(format!(
-            "bots-gpu-{}-{}-{}-{row}",
+            "bots-gpu-{}-{}-{}-{row}-{seconds}",
             kind.as_str(),
             state.as_str(),
             if gpu { "gpu" } else { "cpu" }
@@ -153,8 +165,61 @@ fn preview(kind: BotAvatarType, state: BotAvatarState, gpu: bool, row: usize) ->
         kind,
         state,
         gpu,
-        size_px: SIZE_PX,
+        size_px,
+        seconds,
     }
+}
+
+/// The moments a glyph state's row shows: the growing/settled/returning beats.
+fn glyph_times(state: BotAvatarState) -> [f64; 3] {
+    match state {
+        BotAvatarState::Progress => [1.2, 1.8, 2.4],
+        BotAvatarState::Spawning => [0.9, 1.4, 1.9],
+        _ => [1.0, 1.7, 2.4],
+    }
+}
+
+/// One row per glyph state: two classic kinds, three moments, CPU then GPU.
+fn glyph_rows() -> Vec<AnyElement> {
+    let kinds = [BotAvatarType::CLASSIC[0], BotAvatarType::CLASSIC[1]];
+    let states = [
+        BotAvatarState::Thinking,
+        BotAvatarState::Searching,
+        BotAvatarState::Progress,
+        BotAvatarState::Spawning,
+        BotAvatarState::Waiting,
+        BotAvatarState::Uploading,
+    ];
+    states
+        .iter()
+        .enumerate()
+        .map(|(state_index, state)| {
+            let groups = kinds.iter().enumerate().map(|(kind_index, kind)| {
+                let row = 100 + state_index * kinds.len() + kind_index;
+                let previews = glyph_times(*state)
+                    .into_iter()
+                    .flat_map(|seconds| {
+                        [
+                            preview(*kind, *state, false, row, GLYPH_SIZE_PX, seconds),
+                            preview(*kind, *state, true, row, GLYPH_SIZE_PX, seconds),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(previews)
+                    .into_any_element()
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .children(groups)
+                .into_any_element()
+        })
+        .collect()
 }
 
 fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
@@ -172,8 +237,8 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(preview(*kind, *state, false, row))
-                    .child(preview(*kind, *state, true, row))
+                    .child(preview(*kind, *state, false, row, SIZE_PX, PREVIEW_SECONDS))
+                    .child(preview(*kind, *state, true, row, SIZE_PX, PREVIEW_SECONDS))
                     .into_any_element()
             });
             div()
@@ -189,6 +254,7 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
             .flex_col()
             .gap(px(14.0))
             .children(rows)
+            .children(glyph_rows())
             .into_any_element(),
     ]
 }
@@ -196,8 +262,8 @@ fn page(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
 pub fn examples() -> Vec<Example> {
     vec![Example {
         slug: "bots-gpu",
-        title: "CPU and GPU card stacks, each kind in three states",
-        height: 280.0,
+        title: "CPU and GPU card stacks and glyphs, each kind in its states",
+        height: 496.0,
         render: page,
     }]
 }
