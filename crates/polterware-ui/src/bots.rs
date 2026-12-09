@@ -875,7 +875,10 @@ fn paint_live_gpu(
     }
     #[cfg(feature = "gpu-bots")]
     {
-        if window.supports_custom_shaders() && avatar.is_card_path() {
+        if !crate::bots_path::cpu_path_forced()
+            && window.supports_custom_shaders()
+            && avatar.is_card_path()
+        {
             avatar.prepare(seconds);
             return crate::bots_gpu::paint_bot_gpu(window, bounds, avatar);
         }
