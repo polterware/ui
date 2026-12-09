@@ -49,6 +49,46 @@ pub fn init(cx: &mut App) {
 #[cfg(not(feature = "gpu-bots"))]
 pub fn init(_cx: &mut App) {}
 
+/// The GPU preparation kept between a bot's paints.
+///
+/// [`paint_bot_gpu_cached`] packs the body instances, the face, and the glyph once per
+/// 30fps slot (and whenever the bot's box or scale changes), then reuses them for every
+/// paint of that slot. The caller advances the avatar with [`Avatar::prepare`] when
+/// [`BotPaintCache::needs_prepare`] says the slot is new, so the passes match the cache.
+/// Keeping the cache in the element state is what makes the GPU path cheaper than packing
+/// and uploading the same frame again on the second paint of a slot.
+#[derive(Default)]
+pub struct BotPaintCache {
+    #[cfg(feature = "gpu-bots")]
+    frame: Option<PreparedFrame>,
+}
+
+impl BotPaintCache {
+    /// Whether the avatar has yet to be prepared for `slot`. True on the first paint of a
+    /// slot and after [`BotPaintCache::invalidate`]; false for every later paint of the same
+    /// slot, which reuses the packed frame.
+    pub fn needs_prepare(&self, slot: u64) -> bool {
+        #[cfg(feature = "gpu-bots")]
+        {
+            self.frame.as_ref().is_none_or(|frame| frame.slot != slot)
+        }
+        #[cfg(not(feature = "gpu-bots"))]
+        {
+            let _ = slot;
+            true
+        }
+    }
+
+    /// Drops the packed frame so the next paint repacks it. Call it when the avatar changed
+    /// outside the slot cadence: a new state, size, scale, or kind.
+    pub fn invalidate(&mut self) {
+        #[cfg(feature = "gpu-bots")]
+        {
+            self.frame = None;
+        }
+    }
+}
+
 /// Paint an avatar's body and parts from its last prepared or rendered frame's card stacks,
 /// then its face pass over them.
 ///
@@ -56,12 +96,30 @@ pub fn init(_cx: &mut App) {}
 /// Returns false when the window has no custom shaders, when `gpu-bots` is off, or when the
 /// avatar is not on the card path (above the card size limit, before its first prepare or
 /// render, or with no prepared card pass). The caller then paints the CPU image.
+///
+/// This convenience form packs a fresh frame every call; a caller that paints repeatedly
+/// (a live bot) should keep a [`BotPaintCache`] and call [`paint_bot_gpu_cached`].
 #[cfg(feature = "gpu-bots")]
 pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avatar) -> bool {
+    let mut cache = BotPaintCache::default();
+    paint_bot_gpu_cached(window, bounds, avatar, &mut cache, 0)
+}
+
+/// [`paint_bot_gpu`] that reuses the packed body, face, and glyph in `cache` while `slot`
+/// and the bot's geometry stay the same. Textures are still resolved through the per-window
+/// cache, so a reused frame only re-binds what `(image id, generation)` already uploaded.
+#[cfg(feature = "gpu-bots")]
+pub fn paint_bot_gpu_cached(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    avatar: &Avatar,
+    cache: &mut BotPaintCache,
+    slot: u64,
+) -> bool {
     use std::time::Instant;
 
-    use bot_avatar::plastic_cap::CardStack;
     use gpui::{point, px, size};
+    use smallvec::SmallVec;
 
     if !window.supports_custom_shaders() {
         return false;
@@ -69,118 +127,132 @@ pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avata
     let Some(shader) = shader_id() else {
         return false;
     };
-    let Some(stacks) = avatar.card_stacks() else {
-        return false;
-    };
-    let stacks: Vec<&CardStack> = stacks.collect();
-    if stacks.is_empty() {
-        return false;
-    }
-    let Some([side, _]) = stacks
-        .iter()
-        .find_map(|stack| stack.pass.as_ref().map(|pass| pass.destination_size))
-    else {
-        return false;
-    };
-    if side == 0 {
-        return false;
-    }
 
     // The pixmap is device pixels; paint its square at the same place the CPU image goes.
-    // Rounding the device origin keeps the shader's integer pixel coordinates exact.
     let size_px = f32::from(bounds.size.width);
     let picture = crate::bots::avatar_canvas_bounds(bounds, size_px);
     let scale = window.scale_factor().max(1e-6);
+    let geometry = Geometry::new(picture, scale);
+
+    if cache
+        .frame
+        .as_ref()
+        .is_none_or(|frame| frame.slot != slot || frame.geometry != geometry)
+    {
+        match PreparedFrame::build(slot, geometry, avatar, picture, scale) {
+            Some(frame) => cache.frame = Some(frame),
+            None => {
+                cache.frame = None;
+                return false;
+            }
+        }
+    }
+    let Some(frame) = cache.frame.as_ref() else {
+        return false;
+    };
+    if frame.side == 0 || frame.body.is_empty() {
+        return false;
+    }
+
+    // Rounding the device origin keeps the shader's integer pixel coordinates exact.
     let origin = point(
         px((f32::from(picture.origin.x) * scale).round() / scale),
         px((f32::from(picture.origin.y) * scale).round() / scale),
     );
+    let side = frame.side;
     let quad = Bounds::new(
         origin,
         size(px(side as f32 / scale), px(side as f32 / scale)),
     );
-
-    let packed: Vec<PackedInstance> = stacks.iter().filter_map(|stack| pack(stack)).collect();
-    if packed.is_empty() {
-        return false;
-    }
+    // gpui batches consecutive custom primitives with one content mask and binds the first
+    // primitive's textures to the whole chunk. A transparent quad between stacks gives each
+    // stack a batch of its own, so every stack samples its own card.
+    let splitter = Bounds::new(
+        point(
+            origin.x + px(side as f32 / scale * 0.5),
+            origin.y + px(side as f32 / scale * 0.5),
+        ),
+        size(px(1.0), px(1.0)),
+    );
 
     let window_key = window.window_handle().window_id().as_u64();
     let now = Instant::now();
     let mut painted = false;
-    for instance in &packed {
-        let Some(card) = avatar.card_image(instance.image_id) else {
-            continue;
+    for instance in &frame.body {
+        let card_key = TextureKey {
+            image_id: instance.image_id,
+            generation: instance.generation,
+            kind: TextureKind::Card,
         };
-        let (card_texture, slice_texture) = WINDOW_TEXTURES.with(|caches| {
+        let card_texture: Option<gpui::CustomTextureId> = WINDOW_TEXTURES.with(|caches| {
             let mut caches = caches.borrow_mut();
             let cache = caches.entry(window_key).or_default();
-            let card_key = TextureKey {
-                image_id: instance.image_id,
-                generation: instance.generation,
-                kind: TextureKind::Card,
-            };
-            let card = cache.acquire(
+            if let Some(id) = cache.touch(&card_key, now) {
+                return Some(id);
+            }
+            let card = avatar.card_image(instance.image_id)?;
+            Some(cache.acquire(
                 card_key,
                 instance.card_width,
                 instance.card_height,
                 card.data(),
                 now,
                 |width, height, pixels| window.create_texture(width, height, pixels),
-            );
-            let slices = instance.overflow.as_ref().map(|bytes| {
-                cache.acquire(
-                    TextureKey {
-                        image_id: instance.image_id,
-                        generation: instance.slice_generation,
-                        kind: TextureKind::Slices,
-                    },
-                    instance.overflow_width,
-                    1,
-                    bytes,
-                    now,
-                    |width, height, pixels| window.create_texture(width, height, pixels),
-                )
-            });
-            (card, slices)
+            ))
         });
-        let mut textures = vec![card_texture];
+        let Some(card_texture) = card_texture else {
+            continue;
+        };
+        let slice_texture: Option<gpui::CustomTextureId> =
+            instance.overflow.as_ref().and_then(|bytes| {
+                let key = TextureKey {
+                    image_id: instance.image_id,
+                    generation: instance.slice_generation,
+                    kind: TextureKind::Slices,
+                };
+                WINDOW_TEXTURES.with(|caches| {
+                    let mut caches = caches.borrow_mut();
+                    let cache = caches.entry(window_key).or_default();
+                    if let Some(id) = cache.touch(&key, now) {
+                        return Some(id);
+                    }
+                    Some(cache.acquire(
+                        key,
+                        instance.overflow_width,
+                        1,
+                        bytes,
+                        now,
+                        |width, height, pixels| window.create_texture(width, height, pixels),
+                    ))
+                })
+            });
+
+        let mut textures: SmallVec<[gpui::CustomTextureId; 2]> = SmallVec::new();
+        textures.push(card_texture);
         if let Some(slices) = slice_texture {
             textures.push(slices);
         }
-
-        // gpui batches consecutive custom primitives with one content mask and binds the
-        // first primitive's textures to the whole chunk. A transparent quad between stacks
-        // gives each stack a batch of its own, so every stack samples its own card.
-        let splitter = Bounds::new(
-            point(
-                origin.x + px(side as f32 / scale * 0.5),
-                origin.y + px(side as f32 / scale * 0.5),
-            ),
-            size(px(1.0), px(1.0)),
-        );
         window.paint_quad(gpui::fill(splitter, gpui::transparent_black()));
         window.paint_shader(quad, shader, &instance.bytes, &textures);
         painted = true;
     }
 
     // The body is drawn; the face pass goes through its own shader over it, and the glyph
-    // follows in the pass' own order.
+    // follows in the pass' own order. A face that does not fit is dropped, as before; a
+    // glyph that does not fit makes the caller paint the CPU frame instead.
     if painted {
-        bots_gpu_face::paint_face(window, quad, avatar);
+        bots_gpu_face::paint_face_prepared(window, quad, &frame.face);
     }
-
-    if painted && !crate::bots_gpu_glyph::paint_glyph_gpu(window, quad, avatar) {
-        painted = false;
-    }
+    let glyph = painted
+        && crate::bots_gpu_glyph::paint_glyph_prepared(window, avatar, picture, &frame.glyph);
 
     WINDOW_TEXTURES.with(|caches| {
         let mut caches = caches.borrow_mut();
         if let Some(cache) = caches.get_mut(&window_key) {
-            cache.sweep(now, TEXTURE_TTL, |id| window.drop_texture(id));
+            cache.sweep_periodic(now, TEXTURE_TTL, |id| window.drop_texture(id));
         }
     });
-    painted
+    painted && glyph
 }
 
 /// Without the feature the caller keeps the CPU path.
@@ -189,9 +261,101 @@ pub fn paint_bot_gpu(_window: &mut Window, _bounds: Bounds<Pixels>, _avatar: &Av
     false
 }
 
+/// Without the feature there is nothing to cache.
+#[cfg(not(feature = "gpu-bots"))]
+pub fn paint_bot_gpu_cached(
+    _window: &mut Window,
+    _bounds: Bounds<Pixels>,
+    _avatar: &Avatar,
+    _cache: &mut BotPaintCache,
+    _slot: u64,
+) -> bool {
+    false
+}
+
 #[cfg(feature = "gpu-bots")]
 fn shader_id() -> Option<gpui::ShaderId> {
     SHADER.get().copied()
+}
+
+// ---------------------------------------------------------------------------------------
+// Packed frame
+// ---------------------------------------------------------------------------------------
+
+/// Where the avatar canvas sits and how large it is, in logical pixels. The body and face
+/// bytes do not depend on it; the glyph does, because its instance bounds are device boxes.
+#[cfg(feature = "gpu-bots")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Geometry {
+    scale_bits: u32,
+    origin_bits: [u32; 2],
+    size_bits: [u32; 2],
+}
+
+#[cfg(feature = "gpu-bots")]
+impl Geometry {
+    fn new(picture: Bounds<Pixels>, scale: f32) -> Self {
+        Self {
+            scale_bits: scale.to_bits(),
+            origin_bits: [
+                f32::from(picture.origin.x).to_bits(),
+                f32::from(picture.origin.y).to_bits(),
+            ],
+            size_bits: [
+                f32::from(picture.size.width).to_bits(),
+                f32::from(picture.size.height).to_bits(),
+            ],
+        }
+    }
+}
+
+/// One slot's packed body, face, and glyph, ready to paint again without touching the
+/// avatar's passes or rebuilding any instance bytes.
+#[cfg(feature = "gpu-bots")]
+struct PreparedFrame {
+    slot: u64,
+    geometry: Geometry,
+    /// The card stacks' destination side, in device pixels.
+    side: u32,
+    body: Vec<PackedInstance>,
+    face: bots_gpu_face::FacePrep,
+    glyph: crate::bots_gpu_glyph::GlyphPrep,
+}
+
+#[cfg(feature = "gpu-bots")]
+impl PreparedFrame {
+    /// Pack the avatar's current passes, or `None` when it has no card stack to draw.
+    fn build(
+        slot: u64,
+        geometry: Geometry,
+        avatar: &Avatar,
+        picture: Bounds<Pixels>,
+        scale: f32,
+    ) -> Option<Self> {
+        let mut side = 0;
+        let mut body = Vec::new();
+        for stack in avatar.card_stacks()? {
+            if side == 0
+                && let Some(pass) = stack.pass.as_ref()
+            {
+                side = pass.destination_size[0];
+            }
+            if let Some(instance) = pack(stack) {
+                body.push(instance);
+            }
+        }
+        if side == 0 || body.is_empty() {
+            return None;
+        }
+        Some(Self {
+            slot,
+            geometry,
+            side,
+            body,
+            face: bots_gpu_face::prepare_face(avatar),
+            glyph: crate::bots_gpu_glyph::prepare_glyph(avatar, picture, f64::from(scale)),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -389,6 +553,8 @@ struct TextureEntry<Id> {
 #[cfg(feature = "gpu-bots")]
 struct TextureCache<Id> {
     entries: std::collections::HashMap<TextureKey, TextureEntry<Id>>,
+    /// When the entries were last swept, so a paint does not walk the map every time.
+    last_sweep: Option<std::time::Instant>,
 }
 
 #[cfg(feature = "gpu-bots")]
@@ -396,12 +562,22 @@ impl<Id> Default for TextureCache<Id> {
     fn default() -> Self {
         Self {
             entries: std::collections::HashMap::new(),
+            last_sweep: None,
         }
     }
 }
 
 #[cfg(feature = "gpu-bots")]
 impl<Id: Copy> TextureCache<Id> {
+    /// The texture for `key` when it was already uploaded for this `(image id, generation)`,
+    /// refreshing its eviction clock. This is the no-upload, no-pixel-lookup path a reused
+    /// frame takes for every stack.
+    fn touch(&mut self, key: &TextureKey, now: std::time::Instant) -> Option<Id> {
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = now;
+        Some(entry.id)
+    }
+
     /// The texture for `key`, uploading it when this is the first use or when a different
     /// generation was requested. A hit refreshes the eviction clock.
     fn acquire(
@@ -429,6 +605,24 @@ impl<Id: Copy> TextureCache<Id> {
             },
         );
         id
+    }
+
+    /// Release the textures no paint has used for `ttl`, at most once a second: eviction
+    /// does not need to run on every paint of a slot.
+    fn sweep_periodic(
+        &mut self,
+        now: std::time::Instant,
+        ttl: std::time::Duration,
+        drop: impl FnMut(Id),
+    ) {
+        let due = self.last_sweep.is_none_or(|last| {
+            now.saturating_duration_since(last) >= std::time::Duration::from_secs(1)
+        });
+        if !due {
+            return;
+        }
+        self.last_sweep = Some(now);
+        self.sweep(now, ttl, drop);
     }
 
     /// Release the textures no paint has used for `ttl`.
@@ -577,6 +771,30 @@ mod tests {
             encoded[last + 6],
             (200 + MAX_INLINE_SLICES as u32 + 2) as f32
         );
+    }
+
+    #[test]
+    fn a_slot_is_prepared_once_and_repacked_only_when_it_changes() {
+        use gpui::{Bounds, point, px, size};
+
+        let picture = Bounds::new(point(px(0.0), px(0.0)), size(px(120.0), px(120.0)));
+        let geometry = Geometry::new(picture, 2.0);
+        let mut cache = BotPaintCache::default();
+        assert!(cache.needs_prepare(3));
+        cache.frame = Some(PreparedFrame {
+            slot: 3,
+            geometry,
+            side: 80,
+            body: Vec::new(),
+            face: bots_gpu_face::FacePrep::Hidden,
+            glyph: crate::bots_gpu_glyph::GlyphPrep::Hidden,
+        });
+        // Every later paint of the slot reuses the packed frame and does not prepare again.
+        assert!(!cache.needs_prepare(3));
+        assert!(cache.needs_prepare(4));
+        // A state or size change drops the frame, so the next paint repacks it.
+        cache.invalidate();
+        assert!(cache.needs_prepare(3));
     }
 
     fn key(image_id: u64, generation: u64) -> TextureKey {

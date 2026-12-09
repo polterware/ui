@@ -16,7 +16,7 @@ use polterware_ui::bots::{
     Avatar, BotAvatarState, BotAvatarType, Expression, Look, MascotMood, avatar_canvas_bounds,
     render_image_from_rgba_premultiplied,
 };
-use polterware_ui::bots_gpu::paint_bot_gpu;
+use polterware_ui::bots_gpu::{BotPaintCache, paint_bot_gpu_cached};
 
 use super::super::Example;
 
@@ -44,6 +44,8 @@ struct Held {
     avatar: Avatar,
     image: Option<Arc<RenderImage>>,
     scale_bits: u32,
+    /// The packed GPU passes; every preview is a fixed moment, so they are built once.
+    gpu: BotPaintCache,
 }
 
 impl Held {
@@ -71,6 +73,7 @@ impl Held {
             avatar,
             image: None,
             scale_bits: scale.to_bits(),
+            gpu: BotPaintCache::default(),
         }
     }
 }
@@ -149,8 +152,10 @@ impl Element for Preview {
                 _ => Held::new(kind, state, expression, look, mascot, size_px, scale),
             };
             if gpu {
-                held.avatar.prepare(seconds);
-                if paint_bot_gpu(window, bounds, &held.avatar) {
+                if held.gpu.needs_prepare(0) {
+                    held.avatar.prepare(seconds);
+                }
+                if paint_bot_gpu_cached(window, bounds, &held.avatar, &mut held.gpu, 0) {
                     return ((), held);
                 }
             }

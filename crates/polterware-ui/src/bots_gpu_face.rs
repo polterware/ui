@@ -2,10 +2,11 @@
 //!
 //! [`Avatar::face_pass`] hands out the body clip and the face paints in device pixels. This
 //! module flattens those paths into line segments, packs them into one custom-shader instance
-//! per face, and [`paint_face`] draws it with `bots_gpu_face.metal`. The fragment computes the
-//! clip coverage and the mouth fill from the winding number and the distance to the nearest
-//! segment, and the eye stroke coverage from the distance to its quadratic segments, which is
-//! the same shape bot-avatar's round-capped polyline covers.
+//! per face ([`prepare_face`], once per 30fps slot), and [`paint_face_prepared`] draws it with
+//! `bots_gpu_face.metal`. The fragment computes the clip coverage and the mouth fill from the
+//! winding number and the distance to the nearest segment, and the eye stroke coverage from the
+//! distance to its quadratic segments, which is the same shape bot-avatar's round-capped
+//! polyline covers.
 //!
 //! Look: the same face pass `draw_face_pass` replays into a pixmap, over the same body
 //! silhouette. Behavior: gpui's custom-shader primitive, scissored by the renderer to the
@@ -40,32 +41,51 @@ pub fn init(cx: &mut gpui::App) {
 #[cfg(not(feature = "gpu-bots"))]
 pub fn init(_cx: &mut gpui::App) {}
 
-/// Paint `avatar`'s face pass in `quad`, the face square the body was drawn in.
-///
-/// Returns false when the window has no custom shaders, when `gpu-bots` is off, or when the
-/// face pass does not fit one instance (it always does for bot-avatar's own paths).
+/// A face pass packed for the shader, or why it paints nothing.
 #[cfg(feature = "gpu-bots")]
-pub fn paint_face(window: &mut Window, quad: Bounds<Pixels>, avatar: &Avatar) -> bool {
+pub(crate) enum FacePrep {
+    /// The face is hidden this frame.
+    Hidden,
+    /// One shader instance carrying the clip, mouth, and eye paints.
+    Bytes(Vec<u8>),
+    /// The pass does not fit one instance; the caller paints the CPU frame instead.
+    Unsupported,
+}
+
+/// Pack `avatar`'s face pass, flattening its paths. Called once per 30fps slot, so the
+/// recursive flattening and instance buffer are not rebuilt on every paint.
+#[cfg(feature = "gpu-bots")]
+pub(crate) fn prepare_face(avatar: &Avatar) -> FacePrep {
+    match avatar.face_pass() {
+        None => FacePrep::Hidden,
+        Some(pass) => match pack(pass) {
+            Some(bytes) => FacePrep::Bytes(bytes),
+            None => FacePrep::Unsupported,
+        },
+    }
+}
+
+/// Paint a prepared face in `quad`, the face square the body was drawn in.
+///
+/// Returns false when the window has no custom shaders or when the pass did not fit; a hidden
+/// face is a successful no-op, as before.
+#[cfg(feature = "gpu-bots")]
+pub(crate) fn paint_face_prepared(
+    window: &mut Window,
+    quad: Bounds<Pixels>,
+    prep: &FacePrep,
+) -> bool {
+    let FacePrep::Bytes(bytes) = prep else {
+        return matches!(prep, FacePrep::Hidden);
+    };
     if !window.supports_custom_shaders() {
         return false;
     }
     let Some(shader) = SHADER.get().copied() else {
         return false;
     };
-    let Some(pass) = avatar.face_pass() else {
-        return true;
-    };
-    let Some(bytes) = pack(pass) else {
-        return false;
-    };
-    window.paint_shader(quad, shader, &bytes, &[]);
+    window.paint_shader(quad, shader, bytes, &[]);
     true
-}
-
-/// Without the feature the caller keeps the CPU face.
-#[cfg(not(feature = "gpu-bots"))]
-pub fn paint_face(_window: &mut Window, _quad: Bounds<Pixels>, _avatar: &Avatar) -> bool {
-    false
 }
 
 // ---------------------------------------------------------------------------------------
