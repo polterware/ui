@@ -7,7 +7,8 @@
 //!
 //! Every bot is a distinct agent, so each one owns its (agent, state, size, scale) frame and
 //! the count is what varies. `BOTS_PATH=cpu` forces the CPU image path even in a build with
-//! `gpu-bots`; `BOTS_PATH=gpu` needs a build with it. The window closes when the run ends.
+//! `gpu-bots`; `BOTS_PATH=gpu` needs a build with it. N = 0 measures the window alone, the
+//! baseline both paths include. The window closes when the run ends.
 //!
 //! The figures are the process's, so they include layout, the window's own drawing, and the
 //! bots' simulation; only the bots' rasterizer changes between the two paths.
@@ -36,9 +37,10 @@ fn main() {
     let n: usize = std::env::args()
         .nth(1)
         .and_then(|arg| arg.parse().ok())
-        .filter(|n| *n > 0)
         .unwrap_or_else(|| {
-            eprintln!("usage: polterware-bots-load <bots>  (BOTS_PATH=cpu|gpu)");
+            eprintln!(
+                "usage: polterware-bots-load <bots>  (BOTS_PATH=cpu|gpu; 0 is the window alone)"
+            );
             std::process::exit(2);
         });
     let path = std::env::var("BOTS_PATH").unwrap_or_else(|_| {
