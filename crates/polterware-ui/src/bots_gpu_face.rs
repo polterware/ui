@@ -152,7 +152,7 @@ const INSTANCE_SIZE: usize = INSTANCE_FLOATS * 4;
 /// segments. The transform takes the local segment space to device pixels, so the distance
 /// test runs where the CPU stroker runs it.
 #[cfg(feature = "gpu-bots")]
-fn pack(pass: &bot_avatar::FacePass) -> Option<Vec<u8>> {
+pub(crate) fn pack(pass: &bot_avatar::FacePass) -> Option<Vec<u8>> {
     use bot_avatar::FacePaint;
 
     let clip = flatten_fill(&pass.clip, None, MAX_CLIP_SEGMENTS)?;
