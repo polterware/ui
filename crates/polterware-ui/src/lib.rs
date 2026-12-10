@@ -152,7 +152,7 @@ pub use scroll::{
     page_under_inset, scroll_area, scroll_area_under, scrollbar, use_scroll,
 };
 pub use segment_display::{GlyphKind, segment_display, segment_glyph};
-pub use segmented::SegmentedControl;
+pub use segmented::{SegmentedControl, SegmentedSize};
 pub use select::select_trigger;
 pub use skeleton::{
     PageSkeleton, SkeletonLayout, bone, line_bone, list_skeleton, page_skeleton, skeleton_tone,
