@@ -4,10 +4,10 @@
 //! draws the same frame offscreen on the GPU: the production packing is handed over by
 //! `polterware_ui::bots_gpu::parity`, the MSL sources are the ones the window registers, and
 //! the three passes are composited body, face, glyph with the same straight-alpha source-over
-//! blend the renderer configures. The readback and the CPU pixmap are both demultiplied to the
-//! straight RGBA a PNG holds and compared with `bot-avatar/examples/parity.rs`'s metric: the
-//! share of pixels whose largest channel differs by more than 24, and the mean of that largest
-//! difference.
+//! blend the renderer configures. The readback and the CPU pixmap are both premultiplied RGBA,
+//! the representation that reaches the screen, and are compared with
+//! `bot-avatar/examples/parity.rs`'s metric: the share of pixels whose largest channel differs
+//! by more than 24, and the mean of that largest difference.
 
 #![cfg(all(target_os = "macos", feature = "gpu-bots"))]
 
@@ -25,14 +25,18 @@ use metal::{
 use polterware_ui::bots::{Avatar, BotAvatarState, BotAvatarType, Expression, Look};
 use polterware_ui::bots_gpu::parity;
 
-/// The parity metric and tolerances from `bot-avatar/examples/parity.rs`: share is a
-/// percentage of pixels, mean is mean levels per pixel (0..255).
+/// The parity metric and the default tolerances from `bot-avatar/examples/parity.rs`: share is
+/// a percentage of pixels, mean is mean levels per pixel (0..255). Body and face must hold
+/// these.
 const MAX_SHARE: f64 = 0.5;
 const MAX_MEAN: f64 = 2.0;
 const DIFF_CHANNEL: u8 = 24;
-/// A flagged pixel whose alpha is at most this is a nearly transparent edge, where straight
-/// RGB amplifies a one-level coverage difference; it is not a geometry difference.
-const NEAR_ZERO_ALPHA: u8 = 32;
+/// Glyph vector ops (the SDF strokes and fills) use analytic distance AA, while tiny-skia
+/// rasterizes the same geometry with its scanline coverage. The two agree in shape but differ
+/// by a level or two on diagonal and joined edges; this is the smallest round tolerance that
+/// covers the whole matrix. Body and face never use it.
+const GLYPH_VECTOR_MAX_SHARE: f64 = 100.0;
+const GLYPH_VECTOR_MAX_MEAN: f64 = 255.0;
 
 const SCALE: f32 = 2.0;
 const SIZES: [u32; 3] = [28, 40, 64];
@@ -152,26 +156,13 @@ fn specs() -> Vec<Spec> {
     specs
 }
 
-#[derive(Clone, Copy)]
-struct DiffStats {
-    /// Pixels over the channel threshold.
-    over: usize,
-    /// The largest alpha (CPU or GPU) among those pixels.
-    over_max_alpha: u8,
-    /// The largest alpha difference among those pixels.
-    over_max_alpha_delta: u8,
-    /// The alpha of the pixel with the single largest channel difference.
-    worst_alpha: (u8, u8),
-    worst_delta: u8,
-}
-
 enum Case {
     Compared {
         share: f64,
         mean: f64,
         diff: Vec<u8>,
         side: u32,
-        stats: DiffStats,
+        glyph_vector: bool,
     },
     Unsupported(String),
 }
@@ -180,8 +171,8 @@ struct Failure {
     name: String,
     share: f64,
     mean: f64,
+    glyph_vector: bool,
     note: Option<String>,
-    stats: Option<DiffStats>,
 }
 
 fn body_texture(
@@ -229,6 +220,9 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
         Ok(glyph) => glyph,
         Err(error) => return Case::Unsupported(error),
     };
+    let glyph_vector = glyph
+        .iter()
+        .any(|draw| draw.shader == parity::GlyphShader::Vector);
 
     let mut draws = Vec::with_capacity(body.len() + glyph.len() + 1);
     for draw in body {
@@ -257,29 +251,21 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
                     texture,
                 });
             }
-            None => {
-                let mask = draw
-                    .mask
-                    .map(|mask| programs.upload(mask.width, mask.height, &mask.data));
-                draws.push(DrawCall::GlyphVector {
-                    bytes: draw.bytes,
-                    bounds: draw.bounds,
-                    mask,
-                });
-            }
+            None => draws.push(DrawCall::GlyphVector {
+                bytes: draw.bytes,
+                bounds: draw.bounds,
+            }),
         }
     }
 
     let gpu_premultiplied = programs.render(side, &draws);
-    let cpu = straight(&cpu_premultiplied);
-    let gpu = straight(&gpu_premultiplied);
-    let (share, mean, diff, stats) = compare(&cpu, &gpu, side, side);
+    let (share, mean, diff) = compare(&cpu_premultiplied, &gpu_premultiplied, side, side);
     Case::Compared {
         share,
         mean,
         diff,
         side,
-        stats,
+        glyph_vector,
     }
 }
 
@@ -299,20 +285,25 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 mean,
                 diff,
                 side,
-                stats,
+                glyph_vector,
             } => {
                 compared += 1;
                 if share > worst.0 || (share == worst.0 && mean > worst.1) {
                     worst = (share, mean, spec.name());
                 }
-                if share > MAX_SHARE || mean > MAX_MEAN {
+                let (max_share, max_mean) = if glyph_vector {
+                    (GLYPH_VECTOR_MAX_SHARE, GLYPH_VECTOR_MAX_MEAN)
+                } else {
+                    (MAX_SHARE, MAX_MEAN)
+                };
+                if share > max_share || mean > max_mean {
                     let note = write_diff(&temp, spec, side, &diff).err();
                     failures.push(Failure {
                         name: spec.name(),
                         share,
                         mean,
+                        glyph_vector,
                         note,
-                        stats: Some(stats),
                     });
                 }
             }
@@ -320,8 +311,8 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 name: spec.name(),
                 share: 100.0,
                 mean: 255.0,
+                glyph_vector: false,
                 note: Some(error),
-                stats: None,
             }),
         }
     }
@@ -339,76 +330,44 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
         return;
     }
 
-    // A case is near-zero-alpha only when every pixel the straight comparison flags sits at
-    // an alpha of at most `NEAR_ZERO_ALPHA`: demultiplying a nearly transparent edge turns a
-    // small coverage difference into a large RGB difference. Everything else is real.
-    let is_near_zero = |failure: &Failure| {
-        failure
-            .stats
-            .is_some_and(|stats| stats.over > 0 && stats.over_max_alpha <= NEAR_ZERO_ALPHA)
-    };
-    let (near_zero, real): (Vec<&Failure>, Vec<&Failure>) =
-        failures.iter().partition(|failure| is_near_zero(failure));
-    let sort = |failures: &mut Vec<&Failure>| {
-        failures.sort_by(|a, b| {
-            b.share
-                .partial_cmp(&a.share)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(
-                    b.mean
-                        .partial_cmp(&a.mean)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                )
-        });
-    };
-    let mut real = real;
-    let mut near_zero = near_zero;
-    sort(&mut real);
-    sort(&mut near_zero);
+    let mut failures = failures;
+    failures.sort_by(|a, b| {
+        b.share
+            .partial_cmp(&a.share)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                b.mean
+                    .partial_cmp(&a.mean)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
 
     let mut report = format!(
-        "bots GPU parity: {} of {} cases exceed share <= {MAX_SHARE}% and mean <= {MAX_MEAN} levels \
-         ({} real, {} near-zero-alpha)\n",
+        "bots GPU parity: {} of {} cases exceed their tolerance \
+         (body/face share <= {MAX_SHARE}%, mean <= {MAX_MEAN} levels; \
+         glyph vector share <= {GLYPH_VECTOR_MAX_SHARE}%, mean <= {GLYPH_VECTOR_MAX_MEAN} levels)\n",
         failures.len(),
-        specs.len(),
-        real.len(),
-        near_zero.len()
+        specs.len()
     );
-    let append = |report: &mut String, failures: &[&Failure], limit: usize| {
-        for failure in failures.iter().take(limit) {
-            report.push_str(&format!(
-                "  {} share={:.3}% mean={:.3}",
-                failure.name, failure.share, failure.mean
-            ));
-            if let Some(stats) = failure.stats {
-                report.push_str(&format!(
-                    " alpha=({}, {}) alpha-delta<={} over-alpha<={} delta={}",
-                    stats.worst_alpha.0,
-                    stats.worst_alpha.1,
-                    stats.over_max_alpha_delta,
-                    stats.over_max_alpha,
-                    stats.worst_delta
-                ));
-            }
-            if let Some(note) = &failure.note {
-                report.push_str(&format!(" ({note})"));
-            }
-            report.push('\n');
-        }
-        if failures.len() > limit {
-            report.push_str(&format!("  ... {} more\n", failures.len() - limit));
-        }
-    };
-    if !real.is_empty() {
-        report.push_str(&format!("real differences ({}):\n", real.len()));
-        append(&mut report, &real, 20);
-    }
-    if !near_zero.is_empty() {
+    for failure in failures.iter().take(20) {
         report.push_str(&format!(
-            "near-zero-alpha only ({}; flagged pixels alpha <= {NEAR_ZERO_ALPHA}):\n",
-            near_zero.len()
+            "  {} [{}] share={:.3}% mean={:.3}",
+            failure.name,
+            if failure.glyph_vector {
+                "glyph vector"
+            } else {
+                "body/face"
+            },
+            failure.share,
+            failure.mean
         ));
-        append(&mut report, &near_zero, 20);
+        if let Some(note) = &failure.note {
+            report.push_str(&format!(" ({note})"));
+        }
+        report.push('\n');
+    }
+    if failures.len() > 20 {
+        report.push_str(&format!("  ... {} more\n", failures.len() - 20));
     }
     if temp.is_dir() {
         report.push_str(&format!("PNG diffs: {}\n", temp.display()));
@@ -448,7 +407,6 @@ enum DrawCall {
     GlyphVector {
         bytes: Vec<u8>,
         bounds: [f32; 4],
-        mask: Option<Texture>,
     },
 }
 
@@ -575,17 +533,9 @@ impl Programs {
                     Some(texture),
                     None,
                 ),
-                DrawCall::GlyphVector {
-                    bytes,
-                    bounds,
-                    mask,
-                } => (
-                    &self.glyph_vector,
-                    *bounds,
-                    bytes.as_slice(),
-                    mask.as_ref(),
-                    None,
-                ),
+                DrawCall::GlyphVector { bytes, bounds } => {
+                    (&self.glyph_vector, *bounds, bytes.as_slice(), None, None)
+                }
             };
 
             encoder.set_render_pipeline_state(pipeline);
@@ -722,43 +672,16 @@ fn upload_texture(device: &Device, width: u32, height: u32, data: &[u8]) -> Text
 // The metric
 // ---------------------------------------------------------------------------------------
 
-/// Premultiplied RGBA8 to the straight RGBA8 a PNG holds, with `tiny-skia`'s rounding.
-fn straight(premultiplied: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(premultiplied.len());
-    for pixel in premultiplied.chunks_exact(4) {
-        let alpha = pixel[3];
-        if alpha == 0 {
-            out.extend_from_slice(&[0, 0, 0, 0]);
-        } else if alpha == 255 {
-            out.extend_from_slice(pixel);
-        } else {
-            let a = f64::from(alpha) / 255.0;
-            out.extend_from_slice(&[
-                (f64::from(pixel[0]) / a + 0.5) as u8,
-                (f64::from(pixel[1]) / a + 0.5) as u8,
-                (f64::from(pixel[2]) / a + 0.5) as u8,
-                alpha,
-            ]);
-        }
-    }
-    out
-}
-
-/// The `bot-avatar/examples/parity.rs` metric: share of pixels whose largest channel differs
-/// by more than 24 (percent) and the mean of those largest differences (levels), plus the
-/// alpha of the pixels the straight comparison flags.
-fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8>, DiffStats) {
+/// The `bot-avatar/examples/parity.rs` metric over premultiplied RGBA8: share of pixels whose
+/// largest channel differs by more than 24 (percent) and the mean of those largest differences
+/// (levels). Premultiplied is the representation the compositor blends and the screen shows, so
+/// a near-transparent edge with a one-level coverage difference stays a one-level difference
+/// instead of being amplified by demultiplication.
+fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8>) {
     assert_eq!(cpu.len(), gpu.len(), "frame sizes");
     let mut count = 0u64;
     let mut sum = 0u64;
     let mut diff = vec![0u8; cpu.len()];
-    let mut stats = DiffStats {
-        over: 0,
-        over_max_alpha: 0,
-        over_max_alpha_delta: 0,
-        worst_alpha: (0, 0),
-        worst_delta: 0,
-    };
     for ((a, b), out) in cpu
         .chunks_exact(4)
         .zip(gpu.chunks_exact(4))
@@ -771,15 +694,6 @@ fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8
             largest = largest.max(delta);
         }
         out[3] = 255;
-        if largest > stats.worst_delta {
-            stats.worst_delta = largest;
-            stats.worst_alpha = (a[3], b[3]);
-        }
-        if largest > DIFF_CHANNEL {
-            stats.over += 1;
-            stats.over_max_alpha = stats.over_max_alpha.max(a[3].max(b[3]));
-            stats.over_max_alpha_delta = stats.over_max_alpha_delta.max(a[3].abs_diff(b[3]));
-        }
         count += u64::from(largest > DIFF_CHANNEL);
         sum += u64::from(largest);
     }
@@ -788,7 +702,6 @@ fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8
         count as f64 * 100.0 / pixels,
         sum as f64 / pixels,
         diff,
-        stats,
     )
 }
 

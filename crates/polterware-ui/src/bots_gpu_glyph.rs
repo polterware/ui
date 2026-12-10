@@ -13,24 +13,24 @@
 //!   path in the pass; the shader tests it analytically (radius plus angle from the clip
 //!   transform's inverse) instead of rasterizing a mask.
 //! - **Paths** (`bots_gpu_glyph_vector`): an SDF over the flattened path. Every path command is
-//!   flattened on the CPU (quads and cubics subdivided) and the fragment takes the winding
-//!   test plus the distance to the nearest segment for the fill edge. Strokes are first
-//!   rasterized into an alpha coverage mask with tiny-skia itself (`draw_glyph_pass`), and the
-//!   fragment samples that mask; the stroker, miter/round joins, caps and sub-pixel hairline
-//!   AA then match the CPU pixel for pixel. Solid, linear-gradient and radial-gradient inks
-//!   are evaluated in glyph-local space, matching the coordinates the CPU canvas paints them
-//!   at.
+//!   flattened on the CPU (quads and cubics subdivided), the segments go inline in the
+//!   instance, and the fragment takes the distance to the nearest segment for the stroke
+//!   width or, for fills, the winding/even-odd test plus that distance for the edge. Solid,
+//!   linear-gradient and radial-gradient inks are evaluated in glyph-local space, matching
+//!   the coordinates the CPU canvas paints them at.
 //!
 //! Look: the same pass bot-avatar's CPU rasterizer draws, so the picture does not change; only
-//! the rasterizer does. Behavior: gpui's custom-shader primitive (`ShaderDesc`, `paint_shader`),
-//! scissored to the content mask, with a transparent quad between ops because gpui binds the
-//! first primitive's textures to a whole custom batch.
+//! the rasterizer does. Styled strokes use round caps and joins (the pass sets round caps and
+//! sharp miter joins; the SDF draws the join round, under a pixel apart at glyph stroke
+//! widths). Behavior: gpui's custom-shader primitive (`ShaderDesc`, `paint_shader`), scissored
+//! to the content mask, with a transparent quad between ops because gpui binds the first
+//! primitive's textures to a whole custom batch.
 //!
-//! A glyph the shaders cannot express — a clip other than a single pie wedge, a path over
-//! [`MAX_SEGMENTS`] segments, or more than [`MAX_STOPS`] gradient stops — returns false, and
-//! [`crate::bots_gpu::paint_bot_gpu`] falls back to the CPU frame so the caller paints the
-//! whole avatar as one image. The six glyph states this page shows (thinking, searching,
-//! progress, spawning, waiting, uploading) never take that path.
+//! A glyph the shaders cannot express — a clip other than a single pie wedge, a butt or
+//! square cap, a path over [`MAX_SEGMENTS`] segments, or more than [`MAX_STOPS`] gradient
+//! stops — returns false, and [`crate::bots_gpu::paint_bot_gpu`] falls back to the CPU frame
+//! so the caller paints the whole avatar as one image. The six glyph states this page shows
+//! (thinking, searching, progress, spawning, waiting, uploading) never take that path.
 
 #[cfg(feature = "gpu-bots")]
 pub(crate) use imp::{Shader, init, paint_glyph_gpu, prepare};
@@ -44,11 +44,8 @@ mod imp {
         time::{Duration, Instant},
     };
 
-    use bot_avatar::canvas::{Canvas2D, RgbaColor};
-    use bot_avatar::glyph::{GlyphPaint, draw_glyph_pass};
     use bot_avatar::{
-        GlyphCap, GlyphClip, GlyphInk, GlyphJoin, GlyphOp, GlyphPass, GlyphPathCommand,
-        GlyphSampling,
+        GlyphCap, GlyphClip, GlyphInk, GlyphOp, GlyphPass, GlyphPathCommand, GlyphSampling,
     };
     use gpui::{
         App, Bounds, CustomTextureId, Pixels, ShaderDesc, ShaderId, Window, point, px, size,
@@ -131,47 +128,29 @@ mod imp {
             size(px(1.0), px(1.0)),
         );
         for op in &prepared {
-            let textures = if let Some((image_id, generation)) = op.texture {
-                let Some(pixmap) = avatar.glyph_image(image_id) else {
-                    return false;
-                };
-                let texture = WINDOW_TEXTURES.with(|caches| {
-                    let mut caches = caches.borrow_mut();
-                    let cache = caches.entry(window_key).or_default();
-                    cache.acquire(
-                        TextureKey {
-                            image_id,
-                            generation,
-                            kind: TextureKind::Piece,
-                        },
-                        pixmap.width(),
-                        pixmap.height(),
-                        pixmap.data(),
-                        now,
-                        |width, height, pixels| window.create_texture(width, height, pixels),
-                    )
-                });
-                vec![texture]
-            } else if let Some(mask) = &op.mask {
-                let texture = WINDOW_TEXTURES.with(|caches| {
-                    let mut caches = caches.borrow_mut();
-                    let cache = caches.entry(window_key).or_default();
-                    cache.acquire(
-                        TextureKey {
-                            image_id: 0,
-                            generation: mask.generation,
-                            kind: TextureKind::Mask,
-                        },
-                        mask.width,
-                        mask.height,
-                        &mask.data,
-                        now,
-                        |width, height, pixels| window.create_texture(width, height, pixels),
-                    )
-                });
-                vec![texture]
-            } else {
-                Vec::new()
+            let textures = match op.texture {
+                Some((image_id, generation)) => {
+                    let Some(pixmap) = avatar.glyph_image(image_id) else {
+                        return false;
+                    };
+                    let texture = WINDOW_TEXTURES.with(|caches| {
+                        let mut caches = caches.borrow_mut();
+                        let cache = caches.entry(window_key).or_default();
+                        cache.acquire(
+                            TextureKey {
+                                image_id,
+                                generation,
+                            },
+                            pixmap.width(),
+                            pixmap.height(),
+                            pixmap.data(),
+                            now,
+                            |width, height, pixels| window.create_texture(width, height, pixels),
+                        )
+                    });
+                    vec![texture]
+                }
+                None => Vec::new(),
             };
             // A transparent quad keeps each op in a custom batch of its own: gpui binds the
             // first primitive's textures to the whole batch.
@@ -223,24 +202,12 @@ mod imp {
         Vector,
     }
 
-    /// A CPU-rasterized coverage mask for a stroke. tiny-skia's stroker and its AA are
-    /// reproduced pixel for pixel instead of approximated by an SDF.
-    pub(crate) struct Mask {
-        pub(crate) width: u32,
-        pub(crate) height: u32,
-        pub(crate) data: Vec<u8>,
-        /// Content hash, so the paint cache reuses an unchanged mask.
-        pub(crate) generation: u64,
-    }
-
     /// One op packed for its program, with the device box clipped to the avatar canvas.
     pub(crate) struct Prepared {
         pub(crate) bounds: Bounds<Pixels>,
         pub(crate) bytes: Vec<u8>,
         /// Piece image to bind, by `(id, generation)`, for image ops.
         pub(crate) texture: Option<(u64, u64)>,
-        /// Coverage mask to bind at texture 0, for stroke ops.
-        pub(crate) mask: Option<Mask>,
         pub(crate) shader: Shader,
     }
 
@@ -288,40 +255,35 @@ mod imp {
                     alpha,
                     clip,
                 } => pack_vector(
-                    path,
-                    *transform,
-                    None,
-                    GlyphCap::Butt,
-                    GlyphJoin::Miter,
-                    ink,
-                    *alpha,
-                    clip,
-                    origin,
-                    picture,
-                    scale,
+                    path, *transform, None, ink, *alpha, clip, origin, picture, scale,
                 )?,
                 GlyphOp::Stroke {
                     path,
                     transform,
                     width,
                     cap,
-                    join,
                     ink,
                     alpha,
                     clip,
-                } => pack_vector(
-                    path,
-                    *transform,
-                    Some(*width),
-                    *cap,
-                    *join,
-                    ink,
-                    *alpha,
-                    clip,
-                    origin,
-                    picture,
-                    scale,
-                )?,
+                    ..
+                } => {
+                    // The SDF's round ends are the pass' own cap; square and butt caps would
+                    // change the outline, so they take the CPU frame.
+                    if *cap != GlyphCap::Round {
+                        return None;
+                    }
+                    pack_vector(
+                        path,
+                        *transform,
+                        Some(*width),
+                        ink,
+                        *alpha,
+                        clip,
+                        origin,
+                        picture,
+                        scale,
+                    )?
+                }
             };
             prepared.push(packed);
         }
@@ -396,7 +358,6 @@ mod imp {
             bounds: logical(bounds, scale)?,
             bytes: to_bytes(&floats),
             texture: Some((image_id, generation)),
-            mask: None,
             shader: Shader::Image,
         })
     }
@@ -430,106 +391,12 @@ mod imp {
             && near(sy * inverse[1], 0.0)
     }
 
-    /// A CPU-rasterized stroke coverage mask and its device-pixel box.
-    struct StrokeMask {
-        mask: Mask,
-        bounds: [f64; 4],
-    }
-
-    /// Rasterize a stroke into a coverage mask with tiny-skia itself.
-    ///
-    /// The SDF approximates diagonal and hairline stroke coverage; tiny-skia's stroker and
-    /// scanline AA do not. Drawing the same op through `draw_glyph_pass` into a white
-    /// coverage pixmap gives the exact geometry (miter/round joins, caps, sub-pixel
-    /// hairlines) and AA. The shader then samples the mask and still evaluates the ink.
-    #[allow(clippy::too_many_arguments)]
-    fn stroke_mask(
-        path: &[GlyphPathCommand],
-        device: [f64; 6],
-        width: f64,
-        cap: GlyphCap,
-        join: GlyphJoin,
-        min: [f64; 2],
-        max: [f64; 2],
-        picture: [f64; 4],
-    ) -> Option<StrokeMask> {
-        let x0 = min[0].floor().max(picture[0].floor()).max(0.0);
-        let y0 = min[1].floor().max(picture[1].floor()).max(0.0);
-        let x1 = max[0].ceil().min(picture[2].ceil());
-        let y1 = max[1].ceil().min(picture[3].ceil());
-        if x1 <= x0 || y1 <= y0 {
-            return None;
-        }
-        let mask_width = (x1 - x0) as u32;
-        let mask_height = (y1 - y0) as u32;
-        if mask_width == 0 || mask_height == 0 {
-            return None;
-        }
-
-        let transform = [
-            device[0],
-            device[1],
-            device[2],
-            device[3],
-            device[4] - x0,
-            device[5] - y0,
-        ];
-        let op = GlyphOp::Stroke {
-            path: path.to_vec(),
-            transform,
-            width,
-            cap,
-            join,
-            ink: GlyphInk::Solid(RgbaColor::WHITE),
-            alpha: 1.0,
-            clip: Vec::new(),
-        };
-        let pass = GlyphPass {
-            pieces: Vec::new(),
-            ops: vec![op],
-        };
-        // A vector op needs no piece image, so any paint works.
-        let paint = GlyphPaint::new("#ffffff", "#ffffff");
-        let mut canvas = Canvas2D::new(mask_width, mask_height);
-        draw_glyph_pass(&pass, &paint, &mut canvas);
-        let data = canvas.pixmap.data().to_vec();
-        if data.len() != (mask_width as usize) * (mask_height as usize) * 4 {
-            return None;
-        }
-        let generation = mask_hash(mask_width, mask_height, &data);
-        Some(StrokeMask {
-            mask: Mask {
-                width: mask_width,
-                height: mask_height,
-                data,
-                generation,
-            },
-            bounds: [x0, y0, x1, y1],
-        })
-    }
-
-    /// FNV-1a over the mask's dimensions and pixels.
-    fn mask_hash(width: u32, height: u32, data: &[u8]) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for byte in width
-            .to_le_bytes()
-            .iter()
-            .chain(height.to_le_bytes().iter())
-            .chain(data)
-        {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
-        }
-        hash
-    }
-
     /// Pack one stroke (`width = Some`) or fill (`width = None`).
     #[allow(clippy::too_many_arguments)]
     fn pack_vector(
         path: &[GlyphPathCommand],
         transform: [f64; 6],
         width: Option<f64>,
-        cap: GlyphCap,
-        join: GlyphJoin,
         ink: &GlyphInk,
         alpha: f64,
         clip: &[GlyphClip],
@@ -567,13 +434,7 @@ mod imp {
                 max = [max[0].max(px + pad), max[1].max(py + pad)];
             }
         }
-
-        let stroke =
-            width.and_then(|width| stroke_mask(path, device, width, cap, join, min, max, picture));
-        let (bounds, masked) = match &stroke {
-            Some(stroke) => (stroke.bounds, 1.0),
-            None => (clipped_bounds(min, max, 1.0, picture)?, 0.0),
-        };
+        let bounds = clipped_bounds(min, max, 1.0, picture)?;
 
         let mut floats = Vec::with_capacity(VECTOR_FLOATS);
         push_f32(&mut floats, if width.is_some() { 2.0 } else { 0.0 });
@@ -587,7 +448,6 @@ mod imp {
         floats.resize(52, 0.0);
         push_f32(&mut floats, segments.len() as f32);
         floats.resize(VECTOR_HEADER_FLOATS, 0.0);
-        floats[54] = masked;
         for (a, b) in &segments {
             push_f32(&mut floats, a[0]);
             push_f32(&mut floats, a[1]);
@@ -601,7 +461,6 @@ mod imp {
             bounds: logical(bounds, scale)?,
             bytes: to_bytes(&floats),
             texture: None,
-            mask: stroke.map(|stroke| stroke.mask),
             shader: Shader::Vector,
         })
     }
@@ -944,16 +803,9 @@ mod imp {
     const TEXTURE_TTL: Duration = Duration::from_secs(3);
 
     #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-    enum TextureKind {
-        Piece,
-        Mask,
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
     struct TextureKey {
         image_id: u64,
         generation: u64,
-        kind: TextureKind,
     }
 
     struct TextureEntry<Id> {
@@ -1170,17 +1022,6 @@ mod imp {
             assert_eq!(values[20], 0.0, "solid ink");
             assert!(values[9] > 0.0, "half width");
             assert_eq!(values[VECTOR_HEADER_FLOATS + count * SEGMENT_FLOATS], 0.0);
-            assert_eq!(values[54], 1.0, "coverage mask");
-            let mask = vector.mask.as_ref().expect("stroke mask");
-            assert!(mask.width > 0 && mask.height > 0);
-            assert_eq!(
-                mask.data.len(),
-                mask.width as usize * mask.height as usize * 4
-            );
-            assert!(
-                mask.data.chunks_exact(4).any(|pixel| pixel[3] > 0),
-                "the mask covers the stroke"
-            );
         }
 
         #[test]
@@ -1195,7 +1036,6 @@ mod imp {
             let key = TextureKey {
                 image_id: 9,
                 generation: 4,
-                kind: TextureKind::Piece,
             };
             let first = cache.acquire(key, 2, 2, &[0; 16], now, upload);
             let again = cache.acquire(key, 2, 2, &[0; 16], now, upload);
@@ -1205,7 +1045,6 @@ mod imp {
                 TextureKey {
                     image_id: 9,
                     generation: 5,
-                    kind: TextureKind::Piece,
                 },
                 2,
                 2,
