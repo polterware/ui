@@ -10,7 +10,7 @@ using namespace metal;
 
 constant int kMaxInlineSlices = 32;
 constant int kSliceFloats = 8;
-constant int kHeaderFloats = 20;
+constant int kHeaderFloats = 24;
 constant int kInstanceFloats = kHeaderFloats + kMaxInlineSlices * kSliceFloats;
 
 struct BotVertex {
@@ -33,18 +33,19 @@ vertex BotVertex bot_vertex(uint vid [[vertex_id]],
     return out;
 }
 
-// One texel as 0..255 channels; outside the card it is clear.
-inline uint4 bot_texel(texture2d<float> card, int2 p, int2 size) {
+// One texel as 0..255 channels; outside the card's rectangle in the shared atlas it is clear.
+inline uint4 bot_texel(texture2d<float> card, int2 p, int2 origin, int2 size) {
     if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) {
         return uint4(0);
     }
-    float4 value = card.read(uint2(p));
+    float4 value = card.read(uint2(origin + p));
     return uint4(round(value * 255.0));
 }
 
 // `sample_card`: bilinear over the four texels around (fx, fy), each channel rounded half
-// away from zero near the edge, and clear when every blended texel is clear.
-inline uint4 bot_sample(texture2d<float> card, int2 size, float fx, float fy) {
+// away from zero near the edge, and clear when every blended texel is clear. `origin` is the
+// card's top-left in its atlas page.
+inline uint4 bot_sample(texture2d<float> card, int2 origin, int2 size, float fx, float fy) {
     if (fx < -1.0 || fy < -1.0 || fx >= float(size.x) || fy >= float(size.y)) {
         return uint4(0);
     }
@@ -52,10 +53,10 @@ inline uint4 bot_sample(texture2d<float> card, int2 size, float fx, float fy) {
     int sy = int(floor(fy));
     float tx = fx - float(sx);
     float ty = fy - float(sy);
-    uint4 c00 = bot_texel(card, int2(sx, sy), size);
-    uint4 c10 = bot_texel(card, int2(sx + 1, sy), size);
-    uint4 c01 = bot_texel(card, int2(sx, sy + 1), size);
-    uint4 c11 = bot_texel(card, int2(sx + 1, sy + 1), size);
+    uint4 c00 = bot_texel(card, int2(sx, sy), origin, size);
+    uint4 c10 = bot_texel(card, int2(sx + 1, sy), origin, size);
+    uint4 c01 = bot_texel(card, int2(sx, sy + 1), origin, size);
+    uint4 c11 = bot_texel(card, int2(sx + 1, sy + 1), origin, size);
     uint nonzero = c00.x | c00.y | c00.z | c00.w |
                    c10.x | c10.y | c10.z | c10.w |
                    c01.x | c01.y | c01.z | c01.w |
@@ -72,16 +73,16 @@ inline uint4 bot_sample(texture2d<float> card, int2 size, float fx, float fy) {
     return uint4(round(top + (bottom - top) * ty));
 }
 
-// A float bitcast into four RGBA8 bytes, read back through the overflow slice texture.
-inline uint bot_byte(texture2d<float> slices, uint x) {
-    return uint(round(slices.read(uint2(x, 0)).r * 255.0));
+// A float bitcast into four RGBA8 bytes, read back through the shared overflow row.
+inline uint bot_byte(texture2d<float> slices, uint origin, uint x) {
+    return uint(round(slices.read(uint2(origin + x, 0)).r * 255.0));
 }
 
-inline float bot_raw_float(texture2d<float> slices, uint base) {
-    uint bits = bot_byte(slices, base)
-        | (bot_byte(slices, base + 1) << 8)
-        | (bot_byte(slices, base + 2) << 16)
-        | (bot_byte(slices, base + 3) << 24);
+inline float bot_raw_float(texture2d<float> slices, uint origin, uint base) {
+    uint bits = bot_byte(slices, origin, base)
+        | (bot_byte(slices, origin, base + 1) << 8)
+        | (bot_byte(slices, origin, base + 2) << 16)
+        | (bot_byte(slices, origin, base + 3) << 24);
     return as_type<float>(bits);
 }
 
@@ -109,13 +110,14 @@ fragment float4 bot_fragment(BotVertex in [[stage_in]],
     }
 
     int2 size = int2(int(d[10]), int(d[11]));
+    int2 atlas_origin = int2(int(d[20]), int(d[21]));
     float fx = d[4] + d[1] * float(y) + d[0] * float(x);
     float fy = d[5] + d[3] * float(y) + d[2] * float(x);
-    uint4 acc = bot_sample(card, size, fx, fy);
+    uint4 acc = bot_sample(card, atlas_origin, size, fx, fy);
 
     uint rim_gain = uint(d[9]);
     if (rim_gain > 0 && acc.w > 0) {
-        uint4 beyond = bot_sample(card, size, fx + d[7], fy + d[8]);
+        uint4 beyond = bot_sample(card, atlas_origin, size, fx + d[7], fy + d[8]);
         uint dark = rim_gain * (255 - min(beyond.w, 255u)) / 255;
         acc.r = acc.r * (255 - dark) / 255;
         acc.g = acc.g * (255 - dark) / 255;
@@ -124,6 +126,7 @@ fragment float4 bot_fragment(BotVertex in [[stage_in]],
 
     uint count = uint(d[6]);
     bool overflow = d[15] > 0.5;
+    uint slice_origin = uint(d[22]);
     uint3 side = uint3(uint(d[12]), uint(d[13]), uint(d[14]));
 
     for (uint i = 0; i < count; i += 1) {
@@ -133,14 +136,14 @@ fragment float4 bot_fragment(BotVertex in [[stage_in]],
         float s0, s1, s2, s3, s4, s5, gain_value, texture_value;
         if (overflow) {
             uint base = i * uint(kSliceFloats);
-            s0 = bot_raw_float(slice_texture, base + 0);
-            s1 = bot_raw_float(slice_texture, base + 1);
-            s2 = bot_raw_float(slice_texture, base + 2);
-            s3 = bot_raw_float(slice_texture, base + 3);
-            s4 = bot_raw_float(slice_texture, base + 4);
-            s5 = bot_raw_float(slice_texture, base + 5);
-            gain_value = bot_raw_float(slice_texture, base + 6);
-            texture_value = bot_raw_float(slice_texture, base + 7);
+            s0 = bot_raw_float(slice_texture, slice_origin, base + 0);
+            s1 = bot_raw_float(slice_texture, slice_origin, base + 1);
+            s2 = bot_raw_float(slice_texture, slice_origin, base + 2);
+            s3 = bot_raw_float(slice_texture, slice_origin, base + 3);
+            s4 = bot_raw_float(slice_texture, slice_origin, base + 4);
+            s5 = bot_raw_float(slice_texture, slice_origin, base + 5);
+            gain_value = bot_raw_float(slice_texture, slice_origin, base + 6);
+            texture_value = bot_raw_float(slice_texture, slice_origin, base + 7);
         } else {
             constant float *s = d + kHeaderFloats + i * uint(kSliceFloats);
             s0 = s[0];
@@ -155,7 +158,7 @@ fragment float4 bot_fragment(BotVertex in [[stage_in]],
 
         float lx = s4 + s1 * float(y) + s0 * float(x);
         float ly = s5 + s3 * float(y) + s2 * float(x);
-        uint4 under = bot_sample(card, size, lx, ly);
+        uint4 under = bot_sample(card, atlas_origin, size, lx, ly);
         if (under.w == 0) {
             continue;
         }

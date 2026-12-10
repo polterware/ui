@@ -175,26 +175,6 @@ struct Failure {
     note: Option<String>,
 }
 
-fn body_texture(
-    programs: &Programs,
-    avatar: &Avatar,
-    draw: parity::BodyDraw,
-) -> Option<(Vec<u8>, Texture, Option<Texture>)> {
-    let card = avatar.card_image(draw.image_id)?;
-    let [width, height] = draw.card_size;
-    assert_eq!(
-        (card.width(), card.height()),
-        (width, height),
-        "card pixmap size"
-    );
-    let card_texture = programs.upload(width, height, card.data());
-    let slices = match draw.overflow {
-        Some(bytes) => Some(programs.upload(draw.overflow_width, 1, &bytes)),
-        None => None,
-    };
-    Some((draw.bytes, card_texture, slices))
-}
-
 fn run_case(programs: &Programs, spec: &Spec) -> Case {
     let mut avatar = Avatar::new(spec.kind, spec.state, spec.size, SCALE);
     if let Some(expression) = spec.expression {
@@ -208,49 +188,44 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
         (pixmap.width(), pixmap.data().to_vec())
     };
 
-    let body = match parity::body_draws(&avatar) {
-        Ok(body) => body,
+    let frame = match parity::frame(&avatar, side, SCALE) {
+        Ok(frame) => frame,
         Err(error) => return Case::Unsupported(error),
     };
-    let face = match parity::face_instance(&avatar) {
-        Ok(face) => face,
-        Err(error) => return Case::Unsupported(error),
-    };
-    let glyph = match parity::glyph_draws(&avatar, side, SCALE) {
-        Ok(glyph) => glyph,
-        Err(error) => return Case::Unsupported(error),
-    };
-    let glyph_vector = glyph
+    let glyph_vector = frame
+        .glyph
         .iter()
         .any(|draw| draw.shader == parity::GlyphShader::Vector);
 
-    let mut draws = Vec::with_capacity(body.len() + glyph.len() + 1);
-    for draw in body {
-        let Some((bytes, card, slices)) = body_texture(programs, &avatar, draw) else {
-            return Case::Unsupported("card image is missing from the frame".into());
-        };
+    let image_pages: Vec<Texture> = frame
+        .image_pages
+        .iter()
+        .map(|page| programs.upload(page.side, page.side, &page.pixels))
+        .collect();
+    let data_pages: Vec<Texture> = frame
+        .data_pages
+        .iter()
+        .map(|page| programs.upload(page.side, page.side, &page.pixels))
+        .collect();
+
+    let mut draws = Vec::with_capacity(frame.body.len() + frame.glyph.len() + 1);
+    for draw in frame.body {
         draws.push(DrawCall::Body {
-            bytes,
-            card,
-            slices,
+            bytes: draw.bytes,
+            page: draw.page,
+            slice: draw.slice_page,
         });
     }
-    if let Some(bytes) = face {
+    if let Some(bytes) = frame.face {
         draws.push(DrawCall::Face { bytes });
     }
-    for draw in glyph {
-        match draw.texture {
-            Some((image_id, _generation)) => {
-                let Some(pixmap) = avatar.glyph_image(image_id) else {
-                    return Case::Unsupported("glyph piece image is missing from the frame".into());
-                };
-                let texture = programs.upload(pixmap.width(), pixmap.height(), pixmap.data());
-                draws.push(DrawCall::GlyphImage {
-                    bytes: draw.bytes,
-                    bounds: draw.bounds,
-                    texture,
-                });
-            }
+    for draw in frame.glyph {
+        match draw.page {
+            Some(page) => draws.push(DrawCall::GlyphImage {
+                bytes: draw.bytes,
+                bounds: draw.bounds,
+                page,
+            }),
             None => draws.push(DrawCall::GlyphVector {
                 bytes: draw.bytes,
                 bounds: draw.bounds,
@@ -258,7 +233,7 @@ fn run_case(programs: &Programs, spec: &Spec) -> Case {
         }
     }
 
-    let gpu_premultiplied = programs.render(side, &draws);
+    let gpu_premultiplied = programs.render(side, &draws, &image_pages, &data_pages);
     let (share, mean, diff) = compare(&cpu_premultiplied, &gpu_premultiplied, side, side);
     Case::Compared {
         share,
@@ -406,8 +381,8 @@ const GLYPH_MSL: &str = include_str!(concat!(
 enum DrawCall {
     Body {
         bytes: Vec<u8>,
-        card: Texture,
-        slices: Option<Texture>,
+        page: usize,
+        slice: Option<usize>,
     },
     Face {
         bytes: Vec<u8>,
@@ -415,7 +390,7 @@ enum DrawCall {
     GlyphImage {
         bytes: Vec<u8>,
         bounds: [f32; 4],
-        texture: Texture,
+        page: usize,
     },
     GlyphVector {
         bytes: Vec<u8>,
@@ -431,7 +406,6 @@ struct Programs {
     glyph_image: RenderPipelineState,
     glyph_vector: RenderPipelineState,
     vertices: metal::Buffer,
-    dummy: Texture,
 }
 
 impl Programs {
@@ -468,7 +442,6 @@ impl Programs {
             std::mem::size_of_val(&unit) as u64,
             MTLResourceOptions::StorageModeShared,
         );
-        let dummy = upload_texture(&device, 1, 1, &[0, 0, 0, 0]);
         let queue = device.new_command_queue();
 
         Self {
@@ -479,7 +452,6 @@ impl Programs {
             glyph_image,
             glyph_vector,
             vertices,
-            dummy,
         }
     }
 
@@ -488,8 +460,15 @@ impl Programs {
     }
 
     /// Draw the calls into a transparent `side x side` texture and return the premultiplied
-    /// RGBA readback, in pixel order.
-    fn render(&self, side: u32, calls: &[DrawCall]) -> Vec<u8> {
+    /// RGBA readback, in pixel order. `image_pages` and `data_pages` are the atlas pages the
+    /// production packer filled.
+    fn render(
+        &self,
+        side: u32,
+        calls: &[DrawCall],
+        image_pages: &[Texture],
+        data_pages: &[Texture],
+    ) -> Vec<u8> {
         let target = {
             let descriptor = TextureDescriptor::new();
             descriptor.set_texture_type(MTLTextureType::D2);
@@ -517,16 +496,12 @@ impl Programs {
 
         for call in calls {
             let (pipeline, bounds, bytes, texture0, texture1) = match call {
-                DrawCall::Body {
-                    bytes,
-                    card,
-                    slices,
-                } => (
+                DrawCall::Body { bytes, page, slice } => (
                     &self.body,
                     [0.0, 0.0, side as f32, side as f32],
                     bytes.as_slice(),
-                    Some(card),
-                    Some(slices.as_ref().unwrap_or(&self.dummy)),
+                    Some(&image_pages[*page]),
+                    Some(slice.map_or(&image_pages[*page], |page| &data_pages[page])),
                 ),
                 DrawCall::Face { bytes } => (
                     &self.face,
@@ -538,12 +513,12 @@ impl Programs {
                 DrawCall::GlyphImage {
                     bytes,
                     bounds,
-                    texture,
+                    page,
                 } => (
                     &self.glyph_image,
                     *bounds,
                     bytes.as_slice(),
-                    Some(texture),
+                    Some(&image_pages[*page]),
                     None,
                 ),
                 DrawCall::GlyphVector { bytes, bounds } => {

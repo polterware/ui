@@ -6,8 +6,8 @@
 //! (`bots_gpu_glyph.metal`), in the pass' own paint order, over the body and face:
 //!
 //! - **Pieces** (`bots_gpu_glyph_image`): a textured quad per image op. The piece pixels are
-//!   uploaded through the same per-window cache idea as the card stacks, keyed by
-//!   `(image id, generation)` and swept after three idle seconds. The fragment inverts the
+//!   uploaded into the window's shared card atlas, keyed by `(image id, generation)` and swept
+//!   after three idle seconds. The fragment inverts the
 //!   op transform to the glyph-local rect, samples with the op's filter (nearest or bilinear;
 //!   bicubic falls back to bilinear), and applies the op alpha. The progress wedge is a clip
 //!   path in the pass; the shader tests it analytically (radius plus angle from the clip
@@ -23,8 +23,10 @@
 //! the rasterizer does. Styled strokes use round caps and joins (the pass sets round caps and
 //! sharp miter joins; the SDF draws the join round, under a pixel apart at glyph stroke
 //! widths). Behavior: gpui's custom-shader primitive (`ShaderDesc`, `paint_shader`), scissored
-//! to the content mask, with a transparent quad between ops because gpui binds the first
-//! primitive's textures to a whole custom batch.
+//! to the content mask. Piece images share the window's card atlas, so every piece binds the
+//! same texture and consecutive instances batch; path ops bind none. Each op is painted inside
+//! a layer whose bounds are the avatar's layout box, so matching ops on every bot share one
+//! draw order.
 //!
 //! A glyph the shaders cannot express — a clip other than a single pie wedge, a butt or
 //! square cap, a path over [`MAX_SEGMENTS`] segments, or more than [`MAX_STOPS`] gradient
@@ -37,22 +39,15 @@ pub(crate) use imp::{GlyphPrep, Shader, init, paint_glyph_prepared, prepare_glyp
 
 #[cfg(feature = "gpu-bots")]
 mod imp {
-    use std::{
-        cell::RefCell,
-        collections::HashMap,
-        sync::OnceLock,
-        time::{Duration, Instant},
-    };
+    use std::{collections::HashMap, sync::OnceLock};
 
     use bot_avatar::{
         GlyphCap, GlyphClip, GlyphInk, GlyphOp, GlyphPass, GlyphPathCommand, GlyphSampling,
     };
-    use gpui::{
-        App, Bounds, CustomTextureId, Pixels, ShaderDesc, ShaderId, Window, point, px, size,
-    };
-    use smallvec::SmallVec;
+    use gpui::{App, Bounds, Pixels, ShaderDesc, ShaderId, Window, point, px, size};
 
     use crate::bots::Avatar;
+    use crate::bots_gpu_atlas::{self, AtlasKey, ImageKind};
 
     /// The piece-quad program.
     static IMAGE_SHADER: OnceLock<ShaderId> = OnceLock::new();
@@ -90,7 +85,6 @@ mod imp {
         /// A visible op cannot be ported; the caller paints the CPU frame instead.
         Unsupported,
     }
-
     /// Pack the avatar's glyph pass. Called once per 30fps slot: flattening every path and
     /// packing each op is the expensive part, and the result is reused for the slot's paints.
     ///
@@ -116,16 +110,18 @@ mod imp {
         }
     }
 
-    /// Paint a prepared glyph after the body and face. Textures still resolve through the
-    /// per-window cache, so a reused op only re-binds its already uploaded `(id, generation)`.
+    /// Paint a prepared glyph after the body and face. Pieces resolve through the window's
+    /// shared atlas, so a reused op only patches the origin of its already uploaded
+    /// `(id, generation)`. Each op gets its own layer over `layer` (the avatar's layout box),
+    /// which no other bot's box overlaps, so matching ops on every bot share one draw order.
     ///
     /// Returns false when the pass is visible but cannot be ported, so the caller paints the
     /// CPU frame instead; true otherwise (including when there is no glyph).
     pub(crate) fn paint_glyph_prepared(
         window: &mut Window,
         avatar: &Avatar,
-        picture: Bounds<Pixels>,
-        prep: &GlyphPrep,
+        layer: Bounds<Pixels>,
+        prep: &mut GlyphPrep,
     ) -> bool {
         let GlyphPrep::Ops(prepared) = prep else {
             return matches!(prep, GlyphPrep::Hidden);
@@ -139,65 +135,41 @@ mod imp {
             return false;
         };
 
-        let window_key = window.window_handle().window_id().as_u64();
-        let now = Instant::now();
-        let splitter = Bounds::new(
-            point(
-                picture.origin.x + picture.size.width * 0.5,
-                picture.origin.y + picture.size.height * 0.5,
-            ),
-            size(px(1.0), px(1.0)),
-        );
         for op in prepared {
             let texture = match op.texture {
                 Some((image_id, generation)) => {
-                    let key = TextureKey {
+                    let key = AtlasKey {
                         image_id,
                         generation,
+                        kind: ImageKind::GlyphPiece,
                     };
-                    let texture: Option<CustomTextureId> = WINDOW_TEXTURES.with(|caches| {
-                        let mut caches = caches.borrow_mut();
-                        let cache = caches.entry(window_key).or_default();
-                        if let Some(id) = cache.touch(&key, now) {
-                            return Some(id);
-                        }
+                    let texture = bots_gpu_atlas::touch_image(window, key).or_else(|| {
                         let pixmap = avatar.glyph_image(image_id)?;
-                        Some(cache.acquire(
+                        bots_gpu_atlas::image(
+                            window,
                             key,
                             pixmap.width(),
                             pixmap.height(),
                             pixmap.data(),
-                            now,
-                            |width, height, pixels| window.create_texture(width, height, pixels),
-                        ))
+                        )
                     });
-                    let Some(texture) = texture else {
+                    let Some((texture, origin)) = texture else {
                         return false;
                     };
+                    op.set_origin(origin);
                     Some(texture)
                 }
                 None => None,
             };
-            let mut textures: SmallVec<[CustomTextureId; 1]> = SmallVec::new();
-            if let Some(texture) = texture {
-                textures.push(texture);
-            }
-            // A transparent quad keeps each op in a custom batch of its own: gpui binds the
-            // first primitive's textures to the whole batch.
-            window.paint_quad(gpui::fill(splitter, gpui::transparent_black()));
             let shader = match op.shader {
                 Shader::Image => image_shader,
                 Shader::Vector => vector_shader,
             };
-            window.paint_shader(op.bounds, shader, &op.bytes, &textures);
+            window.paint_layer(layer, |window| match texture {
+                Some(texture) => window.paint_shader(op.bounds, shader, &op.bytes, &[texture]),
+                None => window.paint_shader(op.bounds, shader, &op.bytes, &[]),
+            });
         }
-
-        WINDOW_TEXTURES.with(|caches| {
-            let mut caches = caches.borrow_mut();
-            if let Some(cache) = caches.get_mut(&window_key) {
-                cache.sweep_periodic(now, TEXTURE_TTL, |id| window.drop_texture(id));
-            }
-        });
         true
     }
 
@@ -205,8 +177,9 @@ mod imp {
     // Instance layout
     // -----------------------------------------------------------------------------------
 
-    /// Floats in one image instance: inverse map, rect, alpha, sampling, size, scale, clip.
-    const IMAGE_FLOATS: usize = 25;
+    /// Floats in one image instance: inverse map, rect, alpha, sampling, size, scale, clip,
+    /// and the piece's atlas origin.
+    const IMAGE_FLOATS: usize = 27;
     /// Bytes in one image instance.
     const IMAGE_SIZE: usize = IMAGE_FLOATS * 4;
 
@@ -239,6 +212,17 @@ mod imp {
         /// Piece image to bind, by `(id, generation)`, for image ops.
         pub(crate) texture: Option<(u64, u64)>,
         pub(crate) shader: Shader,
+    }
+
+    impl Prepared {
+        /// Patch the piece's atlas origin over the cached instance. The origin moves when the
+        /// atlas is repacked, so it is resolved on every paint.
+        pub(crate) fn set_origin(&mut self, origin: [u32; 2]) {
+            for (index, value) in [origin[0] as f32, origin[1] as f32].into_iter().enumerate() {
+                let at = (25 + index) * 4;
+                self.bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+            }
+        }
     }
 
     /// Pack the whole pass, or `None` when any op needs a CPU fallback. Nothing is painted
@@ -382,6 +366,8 @@ mod imp {
         push_f32(&mut floats, f64::from(pixmap.height()));
         push_f32(&mut floats, scale_of(device));
         clip.push(&mut floats);
+        // The atlas origin is patched per paint by `Prepared::set_origin`.
+        floats.extend_from_slice(&[0.0; 2]);
         debug_assert_eq!(floats.len(), IMAGE_FLOATS);
 
         Some(Prepared {
@@ -825,105 +811,6 @@ mod imp {
             .collect()
     }
 
-    // -----------------------------------------------------------------------------------
-    // Per-window piece textures
-    // -----------------------------------------------------------------------------------
-
-    /// How long a piece texture stays after its last use.
-    const TEXTURE_TTL: Duration = Duration::from_secs(3);
-
-    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-    struct TextureKey {
-        image_id: u64,
-        generation: u64,
-    }
-
-    struct TextureEntry<Id> {
-        id: Id,
-        last_used: Instant,
-    }
-
-    /// Renderer-owned piece textures for one window, keyed by `(image id, generation)`. Same
-    /// lifetime as the card stacks' cache in [`crate::bots_gpu`].
-    struct TextureCache<Id> {
-        entries: HashMap<TextureKey, TextureEntry<Id>>,
-        /// When the entries were last swept, so a paint does not walk the map every time.
-        last_sweep: Option<Instant>,
-    }
-
-    impl<Id> Default for TextureCache<Id> {
-        fn default() -> Self {
-            Self {
-                entries: HashMap::new(),
-                last_sweep: None,
-            }
-        }
-    }
-
-    impl<Id: Copy> TextureCache<Id> {
-        /// The texture already uploaded for `key`, refreshing its eviction clock, without
-        /// resolving the piece's pixels.
-        fn touch(&mut self, key: &TextureKey, now: Instant) -> Option<Id> {
-            let entry = self.entries.get_mut(key)?;
-            entry.last_used = now;
-            Some(entry.id)
-        }
-
-        fn acquire(
-            &mut self,
-            key: TextureKey,
-            width: u32,
-            height: u32,
-            pixels: &[u8],
-            now: Instant,
-            upload: impl FnOnce(u32, u32, &[u8]) -> Id,
-        ) -> Id {
-            if let Some(entry) = self.entries.get_mut(&key) {
-                entry.last_used = now;
-                return entry.id;
-            }
-            let id = upload(width, height, pixels);
-            self.entries
-                .insert(key, TextureEntry { id, last_used: now });
-            id
-        }
-
-        /// Release idle textures at most once a second, so a paint of the same slot does not
-        /// walk the whole map.
-        fn sweep_periodic(&mut self, now: Instant, ttl: Duration, drop: impl FnMut(Id)) {
-            let due = self
-                .last_sweep
-                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
-            if !due {
-                return;
-            }
-            self.last_sweep = Some(now);
-            self.sweep(now, ttl, drop);
-        }
-
-        fn sweep(&mut self, now: Instant, ttl: Duration, mut drop: impl FnMut(Id)) {
-            self.entries.retain(|_, entry| {
-                if now.saturating_duration_since(entry.last_used) >= ttl {
-                    drop(entry.id);
-                    false
-                } else {
-                    true
-                }
-            });
-        }
-
-        #[cfg(test)]
-        fn len(&self) -> usize {
-            self.entries.len()
-        }
-    }
-
-    thread_local! {
-        /// One cache per window id, on the paint thread that owns its renderer.
-        static WINDOW_TEXTURES: RefCell<HashMap<u64, TextureCache<CustomTextureId>>> =
-            RefCell::new(HashMap::new());
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1076,40 +963,6 @@ mod imp {
             assert_eq!(values[20], 0.0, "solid ink");
             assert!(values[9] > 0.0, "half width");
             assert_eq!(values[VECTOR_HEADER_FLOATS + count * SEGMENT_FLOATS], 0.0);
-        }
-
-        #[test]
-        fn pieces_are_uploaded_once_per_generation() {
-            let mut cache: TextureCache<u64> = TextureCache::default();
-            let now = Instant::now();
-            let next = std::cell::Cell::new(0);
-            let upload = |_: u32, _: u32, _: &[u8]| {
-                next.set(next.get() + 1);
-                next.get()
-            };
-            let key = TextureKey {
-                image_id: 9,
-                generation: 4,
-            };
-            let first = cache.acquire(key, 2, 2, &[0; 16], now, upload);
-            let again = cache.acquire(key, 2, 2, &[0; 16], now, upload);
-            assert_eq!(first, again);
-            assert_eq!(next.get(), 1);
-            let rebuilt = cache.acquire(
-                TextureKey {
-                    image_id: 9,
-                    generation: 5,
-                },
-                2,
-                2,
-                &[0; 16],
-                now,
-                upload,
-            );
-            assert_ne!(first, rebuilt);
-            assert_eq!(cache.len(), 2);
-            cache.sweep(now + TEXTURE_TTL, TEXTURE_TTL, |_| {});
-            assert_eq!(cache.len(), 0);
         }
     }
 }
