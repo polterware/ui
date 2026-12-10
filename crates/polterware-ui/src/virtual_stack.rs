@@ -4,16 +4,16 @@
 //! keep a [`ListState`] on the view. Only the items in view, plus the list's overdraw, are
 //! built each frame. `top` rides on the first item, so at rest the stack starts below a
 //! floating toolbar and can scroll up under it; the scrollbar starts there, and the end
-//! fades into the page surface while more remains below.
+//! fades into `fade_color` (the page's glass, or the surface of a modal) while more remains
+//! below.
 
 use gpui::{
-    AnyElement, App, ElementId, IntoElement, ListOffset, ListState, ScrollWheelEvent, Window,
+    AnyElement, App, ElementId, IntoElement, ListOffset, ListState, Rgba, ScrollWheelEvent, Window,
     canvas, div, list, prelude::*, px,
 };
 
 use crate::patterns::scroll_fade::{FadeEdges, SCROLL_FADE, end_fade, list_item_alpha};
 use crate::scroll::{GUTTER, ListScroll, ScrollAxis, ScrollGeometry, reserved_gutter, scrollbar};
-use crate::theme::Theme;
 
 /// The list's overdraw: a couple of tall cards past the viewport, so a fast scroll still
 /// finds the next one measured.
@@ -53,13 +53,15 @@ pub fn sync_virtual_list(list: &ListState, count: usize, remeasure: bool) {
 }
 
 /// The stack of `list`, filling its parent. `render_item` builds item `index`. The first
-/// item keeps `top` clear and the last keeps `bottom`, both scrolling with the items.
+/// item keeps `top` clear and the last keeps `bottom`, both scrolling with the items; the
+/// end fades into `fade_color` with more below.
 #[allow(clippy::too_many_arguments)]
 pub fn virtual_stack(
     id: impl Into<ElementId>,
     list_state: &ListState,
     top: f32,
     bottom: f32,
+    fade_color: Rgba,
     render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -94,7 +96,6 @@ pub fn virtual_stack(
     lines.style().restrict_scroll_to_axis = Some(true);
 
     let (content, viewport, scrolled) = extent.unwrap_or((0.0, 0.0, 0.0));
-    let surface = Theme::global(cx).color_surface;
     let watched = list_state.clone();
     let view = window.current_view();
     // The fade was drawn for `scrolled`. A scroll since this frame draws again.
@@ -136,7 +137,7 @@ pub fn virtual_stack(
                 .left(px(0.0))
                 .right(px(gutter))
                 .bottom(px(0.0))
-                .child(end_fade(surface, fade, false)),
+                .child(end_fade(fade_color, fade, false)),
         );
     }
     if overflows {

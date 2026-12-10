@@ -245,7 +245,7 @@ impl RenderOnce for DocumentPage {
             .right(px(0.0))
             .child(trailing_toolbar(
                 header,
-                theme.color_surface,
+                theme.color_main_glass,
                 theme.page_header_height,
                 theme.radius_surface,
             ));

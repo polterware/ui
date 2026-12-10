@@ -13,21 +13,26 @@ use gpui::{
 use crate::overlay::deferred;
 
 use crate::Handler;
-use crate::material::{Edge, edge, raised_drop};
+use crate::material::{Edge, edge};
 use crate::theme::Theme;
 
-/// `MainSurfaceFrame`: the inset card over the shell with the raised drop, its quiet lit edge
-/// drawn above the page. The web face is `linear-gradient(to bottom, --color-surface,
-/// #1c1c1c)`, a single 8-bit step that GPUI draws undithered as a hard seam across the middle,
-/// so the card is filled flat with `--color-surface`. GPUI clips to rectangles, so the page
-/// keeps its corners clear itself.
+/// `MainSurfaceFrame`: the inset card over the shell, its quiet lit edge drawn above the page.
+/// The web face is `linear-gradient(to bottom, --color-surface, #1c1c1c)`, a single 8-bit step
+/// that GPUI draws undithered as a hard seam across the middle, so the card is filled flat. It
+/// takes [`Theme::color_main_glass`] instead of the opaque surface, so the window's vibrancy
+/// shows through it as it does through the sidebar, darker.
+///
+/// The raised drop is gone: GPUI paints a box shadow as a filled rounded rect behind the
+/// element, not only outside it, so over a translucent face that shadow would darken the whole
+/// card and smear the vibrancy. The quiet edge is what still separates the card from the shell.
+///
+/// GPUI clips to rectangles, so the page keeps its corners clear itself.
 pub fn main_surface(page: impl IntoElement, theme: &Theme) -> Div {
     div()
         .relative()
         .size_full()
         .rounded(px(theme.radius_surface))
-        .bg(theme.color_surface)
-        .shadow(raised_drop(theme))
+        .bg(theme.color_main_glass)
         .child(
             div()
                 .size_full()
@@ -224,5 +229,29 @@ impl Element for WindowLayer {
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Styled, div};
+
+    use super::main_surface;
+    use crate::theme::Theme;
+
+    #[test]
+    fn the_main_surface_is_filled_glass_with_no_shadow() {
+        let theme = Theme::dark();
+        let mut card = main_surface(div(), &theme);
+        let style = card.style();
+        let background = style
+            .background
+            .as_ref()
+            .and_then(|fill| fill.color())
+            .expect("the card is filled with a solid colour");
+        assert!(!background.is_transparent());
+        // GPUI's shadow fills the card's whole rect under its face, which would darken and
+        // smear the glass, so the card carries none.
+        assert!(style.box_shadow.as_ref().is_none_or(Vec::is_empty));
     }
 }
