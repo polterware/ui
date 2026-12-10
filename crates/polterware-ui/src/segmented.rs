@@ -6,6 +6,10 @@
 //! It behaves like gpui-kit's segmented `ButtonGroup` in single-select mode: the caller owns
 //! the selection and gets the clicked index back; clicking the picked segment again reports
 //! nothing. Segments track hover and press as controls do.
+//!
+//! A `Sm` control is shorter with smaller text, for controls inside a row. `quiet` swaps the
+//! picked segment's raised texture face for a soft surface fill, so it reads as a selection
+//! without the contrast of a button: a secondary choice beside a row's own content.
 
 use gpui::{App, ElementId, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
 
@@ -14,15 +18,55 @@ use super::pointer::{track, use_pointer};
 use crate::ValueHandler;
 use crate::theme::{Theme, mix};
 
-/// The track's height; each segment sits 2px in.
-const HEIGHT: f32 = 28.0;
+/// Each segment sits this far inside the track's edge.
 const INSET: f32 = 2.0;
+
+/// How tall and how loud a segmented control is. `Md` is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SegmentedSize {
+    #[default]
+    Md,
+    /// 22px tall with 11px text, for a control inside a row.
+    Sm,
+}
+
+impl SegmentedSize {
+    fn height(self) -> f32 {
+        match self {
+            Self::Md => 28.0,
+            Self::Sm => 22.0,
+        }
+    }
+
+    fn font_size(self) -> f32 {
+        match self {
+            Self::Md => 12.0,
+            Self::Sm => 11.0,
+        }
+    }
+
+    fn line_height(self) -> f32 {
+        match self {
+            Self::Md => 16.0,
+            Self::Sm => 14.0,
+        }
+    }
+
+    fn pad_x(self) -> f32 {
+        match self {
+            Self::Md => 10.0,
+            Self::Sm => 7.0,
+        }
+    }
+}
 
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: SharedString,
     options: Vec<SharedString>,
     selected: usize,
+    size: SegmentedSize,
+    quiet: bool,
     on_select: Option<ValueHandler<usize>>,
 }
 
@@ -32,8 +76,22 @@ impl SegmentedControl {
             id: id.into(),
             options: Vec::new(),
             selected: 0,
+            size: SegmentedSize::default(),
+            quiet: false,
             on_select: None,
         }
+    }
+
+    /// How tall and how large the text is; the default is unchanged.
+    pub fn size(mut self, size: SegmentedSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// A quieter picked segment: a soft surface fill instead of the raised texture face.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
     }
 
     pub fn option(mut self, label: impl Into<SharedString>) -> Self {
@@ -62,7 +120,8 @@ impl SegmentedControl {
 impl RenderOnce for SegmentedControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *Theme::global(cx);
-        let radius = HEIGHT / 2.0;
+        let height = self.size.height();
+        let radius = height / 2.0;
         let inner = radius - INSET;
         let mut track_row = div()
             .id(ElementId::Name(self.id.clone()))
@@ -70,7 +129,7 @@ impl RenderOnce for SegmentedControl {
             .flex_none()
             .flex()
             .items_center()
-            .h(px(HEIGHT))
+            .h(px(height))
             .p(px(INSET))
             .gap(px(INSET))
             .rounded(px(radius))
@@ -91,13 +150,18 @@ impl RenderOnce for SegmentedControl {
                 .items_center()
                 .justify_center()
                 .h_full()
-                .px(px(10.0))
+                .px(px(self.size.pad_x()))
                 .rounded(px(inner))
-                .text_size(px(12.0))
-                .line_height(px(16.0))
+                .text_size(px(self.size.font_size()))
+                .line_height(px(self.size.line_height()))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap();
-            segment = if picked {
+            segment = if picked && self.quiet {
+                segment
+                    .bg(theme.color_surface_hover)
+                    .text_color(theme.color_text_primary)
+                    .child(label)
+            } else if picked {
                 let faces = theme.face_neutral;
                 let (top, bottom) = if hovered {
                     (faces.hover_top, faces.hover_bottom)
