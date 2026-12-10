@@ -86,9 +86,10 @@ pub struct Theme {
     pub color_sidebar_background: Rgba,
     /// `--color-shell-glass`: the wash over the vibrancy sidebar.
     pub color_shell_glass: Rgba,
-    /// The wash over the vibrancy under the main surface (the inset card beside the sidebar):
-    /// darker than [`Theme::color_shell_glass`], still translucent so the blurred desktop reads
-    /// through. There is no CSS counterpart; the web apps keep the main surface opaque.
+    /// The wash over the vibrancy under the main surface (the inset card beside the sidebar). It
+    /// stacks over [`Theme::color_shell_glass`], reading a bit darker than the sidebar while still
+    /// translucent so the blurred desktop shows through. There is no CSS counterpart; the web apps
+    /// keep the main surface opaque.
     pub color_main_glass: Rgba,
     pub color_surface: Rgba,
     pub color_surface_subtle: Rgba,
@@ -412,7 +413,7 @@ impl Theme {
             color_shell_background: rgb(0x161616),
             color_sidebar_background: rgb(0x161616),
             color_shell_glass: rgba(0x13131380),
-            color_main_glass: rgba(0x0b0b0bb8),
+            color_main_glass: rgba(0x00000059),
             color_surface: rgb(0x1b1b1b),
             color_surface_subtle: rgb(0x242424),
             color_surface_raised: rgb(0x292929),
@@ -654,14 +655,18 @@ mod tests {
     fn the_main_glass_is_darker_than_the_sidebar_and_still_translucent() {
         let theme = Theme::dark();
         let main = theme.color_main_glass;
+        let shell = theme.color_shell_glass;
         assert!(
             main.a > 0.0 && main.a < 1.0,
             "the main glass must show vibrancy"
         );
-        let luma = |c: gpui::Rgba| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let over = |top: gpui::Rgba, bottom: f32| top.r * top.a + bottom * (1.0 - top.a);
+        let grey = 0.5;
+        let shell_over_grey = over(shell, grey);
+        let main_over_shell = over(main, shell_over_grey);
         assert!(
-            luma(main) < luma(theme.color_shell_glass),
-            "the main surface reads darker than the sidebar's glass"
+            main_over_shell < shell_over_grey,
+            "the main surface reads darker than the sidebar's glass composited over mid grey"
         );
     }
 
