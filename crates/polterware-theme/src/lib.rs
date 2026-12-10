@@ -90,6 +90,12 @@ pub struct Theme {
     /// stacks over [`Theme::color_shell_glass`], reading a bit darker than the sidebar while still
     /// translucent so the blurred desktop shows through. There is no CSS counterpart; the web apps
     /// keep the main surface opaque.
+    ///
+    /// It is black at 14%: dark enough to read darker than the sidebar's glass, light enough that
+    /// the vibrancy still shows. `POLTERWARE_MAIN_GLASS` overrides it, as hex `RRGGBBAA` (such as
+    /// `00000024`), when [`Theme::dark`] builds the theme; a value that is not 8 hex digits is
+    /// ignored. Fades and trails laid over this card take [`Theme::main_glass_fade`], never this
+    /// color, or they stack a second wash and the top of a page reads as a band.
     pub color_main_glass: Rgba,
     pub color_surface: Rgba,
     pub color_surface_subtle: Rgba,
@@ -397,7 +403,38 @@ pub fn fade(color: Rgba, alpha: f32) -> Rgba {
     }
 }
 
+/// The env var that overrides [`Theme::color_main_glass`] with a hex `RRGGBBAA` value.
+pub const MAIN_GLASS_ENV: &str = "POLTERWARE_MAIN_GLASS";
+
+/// [`Theme::color_main_glass`]: black at 14%, or the `POLTERWARE_MAIN_GLASS` override when it
+/// parses.
+fn main_glass() -> Rgba {
+    std::env::var(MAIN_GLASS_ENV)
+        .ok()
+        .and_then(|value| parse_main_glass(&value))
+        .unwrap_or_else(|| rgba(0x00000024))
+}
+
+/// An `RRGGBBAA` hex color (an optional leading `#` is allowed), or `None` when it is not eight
+/// hex digits.
+fn parse_main_glass(value: &str) -> Option<Rgba> {
+    let hex = value.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(rgba)
+}
+
 impl Theme {
+    /// [`Theme::color_main_glass`] at no more than half its alpha, for a fade or a trail that
+    /// lies over the already-glass card (a toolbar's trail, a scroll's end fade). The card
+    /// paints the glass itself, so a fade that repeated its full alpha would stack a second
+    /// wash and band the top of every page; this keeps the edge a faint softening at most.
+    pub fn main_glass_fade(&self) -> Rgba {
+        fade(self.color_main_glass, 0.5)
+    }
+
     pub fn global(cx: &App) -> &Self {
         cx.global::<Self>()
     }
@@ -413,7 +450,7 @@ impl Theme {
             color_shell_background: rgb(0x161616),
             color_sidebar_background: rgb(0x161616),
             color_shell_glass: rgba(0x13131380),
-            color_main_glass: rgba(0x00000059),
+            color_main_glass: main_glass(),
             color_surface: rgb(0x1b1b1b),
             color_surface_subtle: rgb(0x242424),
             color_surface_raised: rgb(0x292929),
@@ -638,7 +675,8 @@ pub fn status_color(status: &str) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::{
-        Ease, StatusTone, Theme, default_status_tone, hex, mix_oklab, rem, set_root_rem, tw,
+        Ease, StatusTone, Theme, default_status_tone, hex, mix_oklab, parse_main_glass, rem,
+        set_root_rem, tw,
     };
 
     #[test]
@@ -668,6 +706,27 @@ mod tests {
             main_over_shell < shell_over_grey,
             "the main surface reads darker than the sidebar's glass composited over mid grey"
         );
+    }
+
+    #[test]
+    fn the_main_glass_env_value_parses_only_as_eight_hex_digits() {
+        assert_eq!(parse_main_glass("00000024"), Some(gpui::rgba(0x00000024)));
+        assert_eq!(
+            parse_main_glass(" #00000024 "),
+            Some(gpui::rgba(0x00000024))
+        );
+        assert_eq!(parse_main_glass("0000002"), None);
+        assert_eq!(parse_main_glass("00000024ff"), None);
+        assert_eq!(parse_main_glass("zzzzzzzz"), None);
+        assert_eq!(parse_main_glass(""), None);
+    }
+
+    #[test]
+    fn the_main_glass_fade_is_at_most_half_the_glass() {
+        let theme = Theme::dark();
+        let trail = theme.main_glass_fade();
+        assert!(trail.a > 0.0, "a fade still softens the edge");
+        assert!(trail.a <= theme.color_main_glass.a * 0.5);
     }
 
     #[test]

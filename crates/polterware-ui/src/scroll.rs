@@ -450,7 +450,7 @@ pub fn scroll_area_under(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let glass = Theme::global(cx).color_main_glass;
+    let glass = Theme::global(cx).main_glass_fade();
     let body = div().w_full().pt(px(top)).child(content);
     scroll_area_below(id, body, top, Some(glass), false, window, cx)
 }
@@ -464,7 +464,7 @@ pub fn scroll_area_under_locked(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let glass = Theme::global(cx).color_main_glass;
+    let glass = Theme::global(cx).main_glass_fade();
     let body = div().w_full().pt(px(top)).child(content);
     scroll_area_below(id, body, top, Some(glass), locked, window, cx)
 }
@@ -632,7 +632,7 @@ pub fn page_content(
             id,
             body,
             theme.page_header_height,
-            Some(theme.color_main_glass),
+            Some(theme.main_glass_fade()),
             false,
             window,
             cx,
@@ -646,7 +646,7 @@ pub fn page_content(
                 // What scrolls up goes soft under the toolbar instead of being cut.
                 .child(crate::patterns::trailing_toolbar(
                     toolbar,
-                    theme.color_main_glass,
+                    theme.main_glass_fade(),
                     theme.page_header_height,
                     theme.radius_surface,
                 )),
@@ -742,7 +742,7 @@ pub fn page_under(
         .w_full()
         .child(div().absolute().top_0().left_0().right_0().child(
             crate::patterns::rounded_toolbar_trail(
-                theme.color_main_glass,
+                theme.main_glass_fade(),
                 chrome,
                 theme.radius_surface,
             ),
