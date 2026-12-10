@@ -35,9 +35,9 @@ pub use bot_avatar::{Avatar, Expression, Look, MascotMood};
 use bot_avatar::{Calm, Poke, kind_for_agent, spin_time_at, state_for_status};
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Corners, ElementId, EntityId, GlobalElementId, Hitbox, HitboxBehavior,
-    ImageSource, Img, InspectorElementId, LayoutId, MouseMoveEvent, Pixels, RenderImage,
-    SharedString, Style, Window, div, img, point, px, size,
+    AnyWindowHandle, App, Bounds, Corners, ElementId, EntityId, GlobalElementId, Hitbox,
+    HitboxBehavior, ImageSource, Img, InspectorElementId, LayoutId, MouseMoveEvent, Pixels,
+    RenderImage, SharedString, Style, Window, div, img, point, px, size,
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -281,7 +281,7 @@ impl Element for SwapAvatarElement {
         _request_layout: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) {
         let Some(id) = id else {
             return;
@@ -289,7 +289,8 @@ impl Element for SwapAvatarElement {
         let raster = raster_px(self.size_px);
         let scale = finite_scale(window.scale_factor());
         let picture = avatar_canvas_bounds(bounds, self.size_px);
-        let t = (animation_now() - self.started).max(0.0);
+        let now = animation_now();
+        let t = (now - self.started).max(0.0);
         let hand_over = spin_time_at(SWAP_DEGREES, SWAP_TURNS);
         let (from, to) = (&self.from, &self.to);
         window.with_element_state(id, |slot: Option<SwapHeld>, window| {
@@ -323,9 +324,12 @@ impl Element for SwapAvatarElement {
                     let _ = window.paint_image(picture, Corners::all(px(0.0)), image, 0, false);
                 }
             }
-            window.request_animation_frame();
             ((), held)
         });
+        // The spin keeps the real sample time `t`; only its wake joins the shared 30fps grid.
+        if window.is_window_active() {
+            request_grid_wake(window, cx, now);
+        }
     }
 }
 
@@ -480,10 +484,9 @@ struct HeldAvatar {
     state: BotAvatarState,
     size_px: u32,
     scale_bits: u32,
-    /// `animation_now` when this avatar last asked for another frame.
-    last_request: Option<f64>,
-    /// When a 30fps wake is already scheduled, so paints do not stack timers.
-    wake_at: Option<f64>,
+    /// The global 30fps bucket this avatar last painted. It only ever asks for a wake at the
+    /// next boundary, never for a bucket it has already painted.
+    painted_bucket: Option<u64>,
     /// Whether the pointer was over the bot at the last paint.
     hovered: bool,
     /// Until when the eyes settle back after the pointer left.
@@ -517,8 +520,7 @@ impl HeldAvatar {
             state,
             size_px,
             scale_bits: scale.to_bits(),
-            last_request: None,
-            wake_at: None,
+            painted_bucket: None,
             hovered: false,
             settle_until: 0.0,
             hover_seen: Rc::new(Cell::new(false)),
@@ -653,7 +655,7 @@ impl Element for AgentAvatarElement {
         // A bot that follows the pointer draws frames of its own; working bots share theirs.
         let own_key = frame_key(&format!("{}#{id:?}", self.agent), state, raster, scale);
         let shared_key = frame_key(&self.agent, state, raster, scale);
-        let mut arm: Option<(EntityId, Duration)> = None;
+        let mut wake = false;
         let mut hover_seen = None;
         let mut idle = false;
 
@@ -674,8 +676,7 @@ impl Element for AgentAvatarElement {
             }
             let Some(calm) = live_calm(self.motion, working, hovered, settling) else {
                 // Nothing is happening: no frame and no timer until an event.
-                held.last_request = None;
-                held.wake_at = None;
+                held.painted_bucket = None;
                 idle = true;
                 return ((), held);
             };
@@ -694,6 +695,11 @@ impl Element for AgentAvatarElement {
                 Some((x, y)) => held.avatar.set_pointer(x, y, 1.0),
                 None => held.avatar.set_pointer(0.0, 0.0, 0.0),
             }
+            // The bucket's frame is rendered only once. An event inside the same bucket (a
+            // pointer move, say) repaints the window at once but reuses the frame, while an
+            // idle window stays still until the shared grid wakes it.
+            let refresh = sync != AvatarSync::Unchanged
+                || (active && !painted_this_bucket(held.painted_bucket, now));
             if on_screen
                 && !paint_live_gpu(
                     window,
@@ -703,14 +709,7 @@ impl Element for AgentAvatarElement {
                     bucket,
                     &mut held.gpu,
                 )
-                && let Some(frame) = load_frame(
-                    &mut held.avatar,
-                    key,
-                    bucket,
-                    sample,
-                    sync != AvatarSync::Unchanged
-                        || (active && seconds_until_slot(held.last_request, now) == 0.0),
-                )
+                && let Some(frame) = load_frame(&mut held.avatar, key, bucket, sample, refresh)
             {
                 if let Some(retired) = frame.retired {
                     let _ = window.drop_image(retired);
@@ -718,18 +717,15 @@ impl Element for AgentAvatarElement {
                 let _ = window.paint_image(picture, Corners::all(px(0.0)), frame.image, 0, false);
             }
 
-            if on_screen && active {
-                let remain = seconds_until_slot(held.last_request, now);
-                if remain == 0.0 {
-                    held.last_request = Some(now);
-                    held.wake_at = None;
-                    window.request_animation_frame();
-                } else if held.wake_at.is_none() {
-                    held.wake_at = Some(now + remain);
-                    arm = Some((window.current_view(), Duration::from_secs_f64(remain)));
+            if on_screen {
+                // Only a frame actually drawn for this bucket counts as painted; an inactive
+                // window repaints from the cache on activation, then joins the grid.
+                if active || sync != AvatarSync::Unchanged {
+                    held.painted_bucket = Some(bucket);
                 }
-            } else {
-                held.wake_at = None;
+                // The window's shared timer owns the wake; a bot never requests its own
+                // animation frame, so one slot can never produce two frames.
+                wake = active;
             }
             ((), held)
         });
@@ -750,13 +746,8 @@ impl Element for AgentAvatarElement {
             });
         }
 
-        if let Some((view, wait)) = arm {
-            window
-                .spawn(cx, async move |cx| {
-                    cx.background_executor().timer(wait).await;
-                    let _ = cx.update(|_, app| app.notify(view));
-                })
-                .detach();
+        if wake {
+            request_grid_wake(window, cx, now);
         }
     }
 }
@@ -797,17 +788,118 @@ fn sample_seconds(bucket: u64) -> f64 {
     bucket as f64 * FRAME_SECONDS
 }
 
-/// `0` when a new sample is due. Otherwise the wait until the next 30fps slot.
-fn seconds_until_slot(last_request: Option<f64>, now: f64) -> f64 {
-    let Some(last) = last_request else {
-        return 0.0;
-    };
-    let elapsed = now - last;
-    if !elapsed.is_finite() || elapsed >= FRAME_SECONDS {
-        0.0
-    } else {
-        FRAME_SECONDS - elapsed
+/// The bucket a sample at `now` belongs to.
+fn bucket_at(now: f64) -> u64 {
+    sample_bucket(now)
+}
+
+/// The boundary a bot that painted `now`'s bucket waits for: the start of the next one.
+fn next_boundary_bucket(now: f64) -> u64 {
+    sample_bucket(now).saturating_add(1)
+}
+
+/// Whether a bot whose last painted bucket is `painted` has already painted `now`'s bucket.
+fn painted_this_bucket(painted: Option<u64>, now: f64) -> bool {
+    painted == Some(bucket_at(now))
+}
+
+/// Seconds from `now` to the start of `bucket`; `0` once the boundary has arrived.
+fn seconds_until_boundary(bucket: u64, now: f64) -> f64 {
+    (sample_seconds(bucket) - now).max(0.0)
+}
+
+/// One window's pending wake: the boundary bucket and every view to notify when it arrives.
+/// A later bot joins the same boundary; an earlier one moves the window's one timer to it,
+/// and the timer task already waiting sees the bucket changed and does nothing.
+#[derive(Debug, Default)]
+struct GridQueue<V> {
+    bucket: Option<u64>,
+    views: Vec<V>,
+}
+
+impl<V: PartialEq> GridQueue<V> {
+    /// Adds `view` to the wake for `bucket`, returning the bucket when a timer must be armed.
+    fn join(&mut self, view: V, bucket: u64) -> Option<u64> {
+        let arm = match self.bucket {
+            None => true,
+            Some(pending) => bucket < pending,
+        };
+        if arm {
+            self.bucket = Some(bucket);
+        }
+        if !self.views.contains(&view) {
+            self.views.push(view);
+        }
+        arm.then_some(bucket)
     }
+
+    /// Takes the views of `bucket` when it is the pending boundary.
+    fn take(&mut self, bucket: u64) -> Option<Vec<V>> {
+        if self.bucket == Some(bucket) {
+            self.bucket = None;
+            Some(std::mem::take(&mut self.views))
+        } else {
+            None
+        }
+    }
+}
+
+/// The per-window shared wakes, keyed by window handle.
+fn grid_wakes() -> &'static Mutex<HashMap<AnyWindowHandle, GridQueue<EntityId>>> {
+    static WAKES: OnceLock<Mutex<HashMap<AnyWindowHandle, GridQueue<EntityId>>>> = OnceLock::new();
+    WAKES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Joins the window's shared wake for the boundary after `now`, returning the wait when this
+/// call must arm the window's one timer.
+fn join_grid_wake(window: &Window, view: EntityId, now: f64) -> Option<(u64, Duration)> {
+    let handle = window.window_handle();
+    let bucket = next_boundary_bucket(now);
+    let mut guard = grid_wakes().lock().unwrap_or_else(|err| err.into_inner());
+    let queue = guard.entry(handle).or_default();
+    let bucket = queue.join(view, bucket)?;
+    Some((
+        bucket,
+        Duration::from_secs_f64(seconds_until_boundary(bucket, now)),
+    ))
+}
+
+fn fire_grid_wake(handle: AnyWindowHandle, bucket: u64) -> Option<Vec<EntityId>> {
+    let mut guard = grid_wakes().lock().unwrap_or_else(|err| err.into_inner());
+    guard.get_mut(&handle)?.take(bucket)
+}
+
+/// Asks the window's shared 30fps timer to notify `view` at the next boundary. Every bot in
+/// the window coalesces onto the same timer, so N bots cost the redraw rate of one.
+fn request_grid_wake(window: &mut Window, cx: &mut App, now: f64) {
+    let view = window.current_view();
+    let Some((bucket, wait)) = join_grid_wake(window, view, now) else {
+        return;
+    };
+    let handle = window.window_handle();
+    window
+        .spawn(cx, async move |cx| {
+            let mut wait = wait;
+            loop {
+                cx.background_executor().timer(wait).await;
+                // A timer can wake a hair early; never notify in the bucket that just painted.
+                let remaining = seconds_until_boundary(bucket, animation_now());
+                if remaining > 1e-6 {
+                    wait = Duration::from_secs_f64(remaining);
+                    continue;
+                }
+                let Some(views) = fire_grid_wake(handle, bucket) else {
+                    return;
+                };
+                let _ = cx.update(|_, app| {
+                    for view in views {
+                        app.notify(view);
+                    }
+                });
+                return;
+            }
+        })
+        .detach();
 }
 
 fn finite_px(size_px: f32) -> f32 {
@@ -1064,9 +1156,9 @@ fn empty_fallback_image() -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AvatarSync, HeldAvatar, Motion, bounds_are_visible, live_calm, load_frame,
-        premultiplied_rgba_to_bgra, raster_px, sample_bucket, sample_seconds, seconds_until_slot,
-        still_frame, sync_avatar,
+        AvatarSync, GridQueue, HeldAvatar, Motion, bounds_are_visible, bucket_at, live_calm,
+        load_frame, next_boundary_bucket, painted_this_bucket, premultiplied_rgba_to_bgra,
+        raster_px, sample_bucket, sample_seconds, seconds_until_boundary, still_frame, sync_avatar,
     };
     use crate::bots::{FRAME_SECONDS, frame_key};
     use bot_avatar::{Calm, kind_for_agent, state_for_status};
@@ -1177,14 +1269,55 @@ mod tests {
 
     #[test]
     fn frame_slot_is_thirty_hertz() {
-        assert_eq!(seconds_until_slot(None, 1.0), 0.0);
-        assert!((seconds_until_slot(Some(0.0), 0.0) - FRAME_SECONDS).abs() < 1e-9);
-        assert_eq!(seconds_until_slot(Some(0.0), FRAME_SECONDS), 0.0);
-        assert!(seconds_until_slot(Some(0.0), FRAME_SECONDS * 0.5) > 0.0);
         assert_eq!(sample_bucket(0.0), 0);
         assert_eq!(sample_bucket(FRAME_SECONDS - 0.000_1), 0);
         assert_eq!(sample_bucket(FRAME_SECONDS), 1);
         assert!((sample_seconds(2) - 2.0 * FRAME_SECONDS).abs() < 1e-9);
+    }
+
+    #[test]
+    fn grid_boundaries_are_the_shared_thirty_hertz_slots() {
+        assert_eq!(bucket_at(0.0), 0);
+        assert_eq!(next_boundary_bucket(0.0), 1);
+        assert!((seconds_until_boundary(1, 0.0) - FRAME_SECONDS).abs() < 1e-9);
+        // Just before a boundary still waits for it; exactly on it waits for the next.
+        let just_before = sample_seconds(3) - 1e-6;
+        assert_eq!(next_boundary_bucket(just_before), 3);
+        assert!(seconds_until_boundary(3, just_before) > 0.0);
+        assert!(seconds_until_boundary(3, just_before) < 1e-5);
+        assert_eq!(next_boundary_bucket(sample_seconds(3)), 4);
+        assert_eq!(seconds_until_boundary(3, sample_seconds(4)), 0.0);
+    }
+
+    #[test]
+    fn a_bot_that_painted_a_bucket_does_not_paint_it_again() {
+        let now = sample_seconds(5) + FRAME_SECONDS * 0.5;
+        assert!(painted_this_bucket(Some(5), now));
+        assert!(!painted_this_bucket(Some(4), now));
+        assert!(!painted_this_bucket(None, now));
+    }
+
+    #[test]
+    fn two_bots_on_one_boundary_share_a_single_timer() {
+        let mut queue = GridQueue::default();
+        // The first bot arms the window's one timer for the boundary.
+        assert_eq!(queue.join(1u64, 7), Some(7));
+        // The second bot on the same boundary joins it without a second timer.
+        assert_eq!(queue.join(2u64, 7), None);
+        // The timer only fires for its own boundary, notifying both bots once.
+        assert_eq!(queue.take(6), None);
+        assert_eq!(queue.take(7), Some(vec![1, 2]));
+        assert_eq!(queue.take(7), None);
+    }
+
+    #[test]
+    fn an_earlier_boundary_moves_the_shared_timer() {
+        let mut queue = GridQueue::default();
+        assert_eq!(queue.join(1u64, 8), Some(8));
+        // A bot waking earlier moves the timer; the stale one finds no matching bucket.
+        assert_eq!(queue.join(2u64, 7), Some(7));
+        assert_eq!(queue.take(8), None);
+        assert_eq!(queue.take(7), Some(vec![1, 2]));
     }
 
     #[test]
