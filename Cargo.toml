@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/gallery"]
+members = ["crates/*", "examples/bots_load", "examples/gallery"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,10 @@ polterware-ui = { path = "crates/polterware-ui", version = "0.1.0" }
 polterware-window = { path = "crates/polterware-window", version = "0.1.0" }
 # A sibling checkout replaces it through the workspace's .cargo/config.toml [patch].
 bot-avatar = { git = "https://github.com/polterware/bot-avatar" }
+
+# Polterware's gpui fork: a generic custom-shader primitive, which the crates.io release lacks.
+[patch.crates-io]
+gpui = { git = "https://github.com/polterware/gpui", branch = "main" }
 
 [workspace.lints.rust]
 # objc 0.2 msg_send! checks a `cargo-clippy` feature in the calling crate.

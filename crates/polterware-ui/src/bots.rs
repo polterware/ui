@@ -17,8 +17,10 @@
 //! [`paint_rgba_premultiplied`]) turns a premultiplied RGBA pixmap into GPUI's BGRA image.
 //!
 //! With `gpu-bots` and a window that supports custom shaders, a live bot on the card path is
-//! advanced with [`Avatar::prepare`] and drawn by [`crate::bots_gpu::paint_bot_gpu`], so the
-//! CPU records its card stacks and passes without rasterizing the frame.
+//! advanced with [`Avatar::prepare`] at most once per 30fps slot and drawn by
+//! [`crate::bots_gpu::paint_bot_gpu_cached`], so the CPU records its card stacks and passes
+//! without rasterizing the frame, and the packed instances are reused by every paint of the
+//! slot.
 
 use std::{
     cell::Cell,
@@ -198,6 +200,9 @@ struct SwapHeld {
     image: Option<Arc<RenderImage>>,
     /// The image before `image`, dropped one frame later, once the frame that showed it is up.
     retired: Option<Arc<RenderImage>>,
+    /// The GPU passes of the last spin paint. The spin advances every paint, so the cache is
+    /// rebuilt for each one; it only keeps the packing seam in one place.
+    gpu: crate::bots_gpu::BotPaintCache,
 }
 
 struct SwapAvatarElement {
@@ -293,13 +298,16 @@ impl Element for SwapAvatarElement {
                 to: spinning(to, raster, scale),
                 image: None,
                 retired: None,
+                gpu: Default::default(),
             });
             let avatar = if t < hand_over {
                 &mut held.from
             } else {
                 &mut held.to
             };
-            if !paint_live_gpu(window, bounds, avatar, t) {
+            // The spin moves every paint, so its slot is the time itself: the cache is
+            // rebuilt per paint instead of being shared at 30fps.
+            if !paint_live_gpu(window, bounds, avatar, t, t.to_bits(), &mut held.gpu) {
                 let pixmap = avatar.render(t);
                 if let Some(image) = render_image_from_rgba_premultiplied(
                     pixmap.width(),
@@ -482,6 +490,8 @@ struct HeldAvatar {
     settle_until: f64,
     /// Whether the last paint saw the pointer over the bot, for the mouse-move listener.
     hover_seen: Rc<Cell<bool>>,
+    /// The GPU passes packed for the current 30fps slot, reused by every paint of it.
+    gpu: crate::bots_gpu::BotPaintCache,
 }
 
 #[derive(PartialEq, Eq)]
@@ -512,6 +522,7 @@ impl HeldAvatar {
             hovered: false,
             settle_until: 0.0,
             hover_seen: Rc::new(Cell::new(false)),
+            gpu: Default::default(),
         }
     }
 }
@@ -674,13 +685,24 @@ impl Element for AgentAvatarElement {
                 &shared_key
             };
             let sync = sync_avatar(&mut held, &self.agent, mood, kind, state, raster, scale);
+            if sync != AvatarSync::Unchanged {
+                // The avatar changed outside the slot cadence; its packed GPU frame is stale.
+                held.gpu.invalidate();
+            }
             held.avatar.set_calm(calm);
             match pointer {
                 Some((x, y)) => held.avatar.set_pointer(x, y, 1.0),
                 None => held.avatar.set_pointer(0.0, 0.0, 0.0),
             }
             if on_screen
-                && !paint_live_gpu(window, bounds, &mut held.avatar, sample)
+                && !paint_live_gpu(
+                    window,
+                    bounds,
+                    &mut held.avatar,
+                    sample,
+                    bucket,
+                    &mut held.gpu,
+                )
                 && let Some(frame) = load_frame(
                     &mut held.avatar,
                     key,
@@ -860,24 +882,34 @@ fn still_cache() -> &'static Mutex<HashMap<FrameKey, Arc<RenderImage>>> {
 
 /// Paints a live avatar's frame through the GPU shaders instead of uploading a CPU raster,
 /// when `gpu-bots` is on, the window has custom shaders, and the avatar is on the card path.
-/// Advances the avatar with [`Avatar::prepare`], which computes the same passes a render
-/// would, so the picture is the card stacks, face, and glyph the CPU path draws.
+///
+/// The avatar advances with [`Avatar::prepare`] at most once per 30fps `slot` (the CPU
+/// path's own sample cadence), and `cache` keeps the packed passes for the rest of that
+/// slot, so a second paint of the same frame neither advances the simulation nor rebuilds
+/// the instance bytes. `seconds` is the slot's sample time.
 fn paint_live_gpu(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     avatar: &mut Avatar,
     seconds: f64,
+    slot: u64,
+    cache: &mut crate::bots_gpu::BotPaintCache,
 ) -> bool {
     #[cfg(not(feature = "gpu-bots"))]
     {
-        let _ = (window, bounds, avatar, seconds);
+        let _ = (window, bounds, avatar, seconds, slot, cache);
         false
     }
     #[cfg(feature = "gpu-bots")]
     {
-        if window.supports_custom_shaders() && avatar.is_card_path() {
-            avatar.prepare(seconds);
-            return crate::bots_gpu::paint_bot_gpu(window, bounds, avatar);
+        if !crate::bots_path::cpu_path_forced()
+            && window.supports_custom_shaders()
+            && avatar.is_card_path()
+        {
+            if cache.needs_prepare(slot) {
+                avatar.prepare(seconds);
+            }
+            return crate::bots_gpu::paint_bot_gpu_cached(window, bounds, avatar, cache, slot);
         }
         false
     }

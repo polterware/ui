@@ -1,0 +1,17 @@
+[package]
+name = "polterware-bots-load"
+description = "What N live working bots cost per second on the CPU path or the GPU path."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Builds the GPU bot path; `BOTS_PATH=gpu` then needs it, and the CPU path is still selectable.
+gpu = ["polterware-ui/gpu-bots"]
+
+[dependencies]
+gpui.workspace = true
+polterware-ui.workspace = true
+libc = "0.2"

@@ -80,7 +80,7 @@ pub fn glyph_draws(avatar: &Avatar, side: u32, scale: f32) -> Result<Vec<GlyphDr
     let Some(pass) = avatar.glyph_pass() else {
         return Ok(Vec::new());
     };
-    let prepared = crate::bots_gpu_glyph::prepare(
+    let prepared = crate::bots_gpu_glyph::prepare_ops(
         pass,
         avatar,
         [0.0, 0.0],

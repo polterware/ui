@@ -33,7 +33,7 @@
 //! (thinking, searching, progress, spawning, waiting, uploading) never take that path.
 
 #[cfg(feature = "gpu-bots")]
-pub(crate) use imp::{Shader, init, paint_glyph_gpu, prepare};
+pub(crate) use imp::{GlyphPrep, Shader, init, paint_glyph_prepared, prepare_glyph, prepare_ops};
 
 #[cfg(feature = "gpu-bots")]
 mod imp {
@@ -50,6 +50,7 @@ mod imp {
     use gpui::{
         App, Bounds, CustomTextureId, Pixels, ShaderDesc, ShaderId, Window, point, px, size,
     };
+    use smallvec::SmallVec;
 
     use crate::bots::Avatar;
 
@@ -80,29 +81,25 @@ mod imp {
         });
     }
 
-    /// Paint the avatar's glyph after its body and face.
+    /// A glyph pass packed for the shaders, or why it paints nothing.
+    pub(crate) enum GlyphPrep {
+        /// No glyph is visible this frame.
+        Hidden,
+        /// The pass' ops, in paint order.
+        Ops(Vec<Prepared>),
+        /// A visible op cannot be ported; the caller paints the CPU frame instead.
+        Unsupported,
+    }
+
+    /// Pack the avatar's glyph pass. Called once per 30fps slot: flattening every path and
+    /// packing each op is the expensive part, and the result is reused for the slot's paints.
     ///
     /// `picture` is the avatar's canvas box, as [`crate::bots::avatar_canvas_bounds`] returns
-    /// it. Returns false when the pass is visible but cannot be ported, so the caller paints
-    /// the CPU frame instead; true otherwise (including when there is no glyph).
-    pub(crate) fn paint_glyph_gpu(
-        window: &mut Window,
-        picture: Bounds<Pixels>,
-        avatar: &Avatar,
-    ) -> bool {
-        if !window.supports_custom_shaders() {
-            return false;
-        }
+    /// it.
+    pub(crate) fn prepare_glyph(avatar: &Avatar, picture: Bounds<Pixels>, scale: f64) -> GlyphPrep {
         let Some(pass) = avatar.glyph_pass() else {
-            return true;
+            return GlyphPrep::Hidden;
         };
-        let (Some(image_shader), Some(vector_shader)) =
-            (IMAGE_SHADER.get().copied(), VECTOR_SHADER.get().copied())
-        else {
-            return false;
-        };
-
-        let scale = f64::from(window.scale_factor().max(1e-6));
         let origin = [
             f64::from(picture.origin.x) * scale,
             f64::from(picture.origin.y) * scale,
@@ -113,8 +110,32 @@ mod imp {
             origin[0] + f64::from(picture.size.width) * scale,
             origin[1] + f64::from(picture.size.height) * scale,
         ];
+        match prepare_ops(pass, avatar, origin, picture_device, scale) {
+            Some(ops) => GlyphPrep::Ops(ops),
+            None => GlyphPrep::Unsupported,
+        }
+    }
 
-        let Some(prepared) = prepare(pass, avatar, origin, picture_device, scale) else {
+    /// Paint a prepared glyph after the body and face. Textures still resolve through the
+    /// per-window cache, so a reused op only re-binds its already uploaded `(id, generation)`.
+    ///
+    /// Returns false when the pass is visible but cannot be ported, so the caller paints the
+    /// CPU frame instead; true otherwise (including when there is no glyph).
+    pub(crate) fn paint_glyph_prepared(
+        window: &mut Window,
+        avatar: &Avatar,
+        picture: Bounds<Pixels>,
+        prep: &GlyphPrep,
+    ) -> bool {
+        let GlyphPrep::Ops(prepared) = prep else {
+            return matches!(prep, GlyphPrep::Hidden);
+        };
+        if !window.supports_custom_shaders() {
+            return false;
+        }
+        let (Some(image_shader), Some(vector_shader)) =
+            (IMAGE_SHADER.get().copied(), VECTOR_SHADER.get().copied())
+        else {
             return false;
         };
 
@@ -127,31 +148,40 @@ mod imp {
             ),
             size(px(1.0), px(1.0)),
         );
-        for op in &prepared {
-            let textures = match op.texture {
+        for op in prepared {
+            let texture = match op.texture {
                 Some((image_id, generation)) => {
-                    let Some(pixmap) = avatar.glyph_image(image_id) else {
-                        return false;
+                    let key = TextureKey {
+                        image_id,
+                        generation,
                     };
-                    let texture = WINDOW_TEXTURES.with(|caches| {
+                    let texture: Option<CustomTextureId> = WINDOW_TEXTURES.with(|caches| {
                         let mut caches = caches.borrow_mut();
                         let cache = caches.entry(window_key).or_default();
-                        cache.acquire(
-                            TextureKey {
-                                image_id,
-                                generation,
-                            },
+                        if let Some(id) = cache.touch(&key, now) {
+                            return Some(id);
+                        }
+                        let pixmap = avatar.glyph_image(image_id)?;
+                        Some(cache.acquire(
+                            key,
                             pixmap.width(),
                             pixmap.height(),
                             pixmap.data(),
                             now,
                             |width, height, pixels| window.create_texture(width, height, pixels),
-                        )
+                        ))
                     });
-                    vec![texture]
+                    let Some(texture) = texture else {
+                        return false;
+                    };
+                    Some(texture)
                 }
-                None => Vec::new(),
+                None => None,
             };
+            let mut textures: SmallVec<[CustomTextureId; 1]> = SmallVec::new();
+            if let Some(texture) = texture {
+                textures.push(texture);
+            }
             // A transparent quad keeps each op in a custom batch of its own: gpui binds the
             // first primitive's textures to the whole batch.
             window.paint_quad(gpui::fill(splitter, gpui::transparent_black()));
@@ -165,7 +195,7 @@ mod imp {
         WINDOW_TEXTURES.with(|caches| {
             let mut caches = caches.borrow_mut();
             if let Some(cache) = caches.get_mut(&window_key) {
-                cache.sweep(now, TEXTURE_TTL, |id| window.drop_texture(id));
+                cache.sweep_periodic(now, TEXTURE_TTL, |id| window.drop_texture(id));
             }
         });
         true
@@ -213,7 +243,7 @@ mod imp {
 
     /// Pack the whole pass, or `None` when any op needs a CPU fallback. Nothing is painted
     /// before the whole pass is known to fit, so a fallback never leaves half a glyph behind.
-    pub(crate) fn prepare(
+    pub(crate) fn prepare_ops(
         pass: &GlyphPass,
         avatar: &Avatar,
         origin: [f64; 2],
@@ -817,17 +847,28 @@ mod imp {
     /// lifetime as the card stacks' cache in [`crate::bots_gpu`].
     struct TextureCache<Id> {
         entries: HashMap<TextureKey, TextureEntry<Id>>,
+        /// When the entries were last swept, so a paint does not walk the map every time.
+        last_sweep: Option<Instant>,
     }
 
     impl<Id> Default for TextureCache<Id> {
         fn default() -> Self {
             Self {
                 entries: HashMap::new(),
+                last_sweep: None,
             }
         }
     }
 
     impl<Id: Copy> TextureCache<Id> {
+        /// The texture already uploaded for `key`, refreshing its eviction clock, without
+        /// resolving the piece's pixels.
+        fn touch(&mut self, key: &TextureKey, now: Instant) -> Option<Id> {
+            let entry = self.entries.get_mut(key)?;
+            entry.last_used = now;
+            Some(entry.id)
+        }
+
         fn acquire(
             &mut self,
             key: TextureKey,
@@ -845,6 +886,19 @@ mod imp {
             self.entries
                 .insert(key, TextureEntry { id, last_used: now });
             id
+        }
+
+        /// Release idle textures at most once a second, so a paint of the same slot does not
+        /// walk the whole map.
+        fn sweep_periodic(&mut self, now: Instant, ttl: Duration, drop: impl FnMut(Id)) {
+            let due = self
+                .last_sweep
+                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
+            if !due {
+                return;
+            }
+            self.last_sweep = Some(now);
+            self.sweep(now, ttl, drop);
         }
 
         fn sweep(&mut self, now: Instant, ttl: Duration, mut drop: impl FnMut(Id)) {
@@ -941,7 +995,7 @@ mod imp {
             let avatar = progress_avatar();
             let pass = avatar.glyph_pass().expect("glyph");
             let picture = [0.0, 0.0, 120.0, 120.0];
-            let prepared = prepare(pass, &avatar, [0.0, 0.0], picture, 2.0).expect("prepared");
+            let prepared = prepare_ops(pass, &avatar, [0.0, 0.0], picture, 2.0).expect("prepared");
             assert_eq!(prepared.len(), pass.ops.len());
             assert!(prepared.iter().any(|op| op.shader == Shader::Vector));
             let image = prepared
@@ -1009,7 +1063,7 @@ mod imp {
             avatar.render(1.4);
             let pass = avatar.glyph_pass().expect("glyph");
             let picture = [0.0, 0.0, 120.0, 120.0];
-            let prepared = prepare(pass, &avatar, [0.0, 0.0], picture, 2.0).expect("prepared");
+            let prepared = prepare_ops(pass, &avatar, [0.0, 0.0], picture, 2.0).expect("prepared");
             let vector = prepared
                 .iter()
                 .find(|op| op.shader == Shader::Vector)

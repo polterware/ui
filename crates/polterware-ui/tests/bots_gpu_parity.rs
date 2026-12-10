@@ -35,8 +35,8 @@ const DIFF_CHANNEL: u8 = 24;
 /// rasterizes the same geometry with its scanline coverage. The two agree in shape but differ
 /// by a level or two on diagonal and joined edges; this is the smallest round tolerance that
 /// covers the whole matrix. Body and face never use it.
-const GLYPH_VECTOR_MAX_SHARE: f64 = 100.0;
-const GLYPH_VECTOR_MAX_MEAN: f64 = 255.0;
+const GLYPH_VECTOR_MAX_SHARE: f64 = 0.05;
+const GLYPH_VECTOR_MAX_MEAN: f64 = 0.5;
 
 const SCALE: f32 = 2.0;
 const SIZES: [u32; 3] = [28, 40, 64];
@@ -277,6 +277,8 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
     let mut compared = 0usize;
     let mut failures = Vec::new();
     let mut worst = (0.0f64, 0.0f64, String::new());
+    let mut worst_body = (0.0f64, 0.0f64, String::new());
+    let mut worst_glyph = (0.0f64, 0.0f64, String::new());
 
     for spec in &specs {
         match run_case(&programs, spec) {
@@ -290,6 +292,14 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
                 compared += 1;
                 if share > worst.0 || (share == worst.0 && mean > worst.1) {
                     worst = (share, mean, spec.name());
+                }
+                let group = if glyph_vector {
+                    &mut worst_glyph
+                } else {
+                    &mut worst_body
+                };
+                if share > group.0 || (share == group.0 && mean > group.1) {
+                    *group = (share, mean, spec.name());
                 }
                 let (max_share, max_mean) = if glyph_vector {
                     (GLYPH_VECTOR_MAX_SHARE, GLYPH_VECTOR_MAX_MEAN)
@@ -325,12 +335,15 @@ fn gpu_matches_cpu_across_the_bot_matrix() {
         worst.0,
         worst.1
     );
+    println!(
+        "  body/face worst {} share={:.3}% mean={:.3}; glyph vector worst {} share={:.3}% mean={:.3}",
+        worst_body.2, worst_body.0, worst_body.1, worst_glyph.2, worst_glyph.0, worst_glyph.1
+    );
 
     if failures.is_empty() {
         return;
     }
 
-    let mut failures = failures;
     failures.sort_by(|a, b| {
         b.share
             .partial_cmp(&a.share)
@@ -698,11 +711,7 @@ fn compare(cpu: &[u8], gpu: &[u8], width: u32, height: u32) -> (f64, f64, Vec<u8
         sum += u64::from(largest);
     }
     let pixels = f64::from(width) * f64::from(height);
-    (
-        count as f64 * 100.0 / pixels,
-        sum as f64 / pixels,
-        diff,
-    )
+    (count as f64 * 100.0 / pixels, sum as f64 / pixels, diff)
 }
 
 fn temp_diff_dir() -> PathBuf {
