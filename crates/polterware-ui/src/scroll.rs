@@ -441,8 +441,8 @@ pub fn horizontal_scroll_area(
 }
 
 /// [`scroll_area`] for [`page_under`]'s content: `top` kept clear above `content` at rest, the
-/// scrollbar starting there, under the chrome, and the end fading into the page's surface
-/// while there is more below.
+/// scrollbar starting there, under the chrome, and the end fading into the page's glass while
+/// there is more below.
 pub fn scroll_area_under(
     id: impl Into<ElementId>,
     top: f32,
@@ -450,9 +450,9 @@ pub fn scroll_area_under(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let surface = Theme::global(cx).color_surface;
+    let glass = Theme::global(cx).color_main_glass;
     let body = div().w_full().pt(px(top)).child(content);
-    scroll_area_below(id, body, top, Some(surface), false, window, cx)
+    scroll_area_below(id, body, top, Some(glass), false, window, cx)
 }
 
 /// [`scroll_area_under`] that can freeze, as [`scroll_area_locked`] does.
@@ -464,9 +464,9 @@ pub fn scroll_area_under_locked(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let surface = Theme::global(cx).color_surface;
+    let glass = Theme::global(cx).color_main_glass;
     let body = div().w_full().pt(px(top)).child(content);
-    scroll_area_below(id, body, top, Some(surface), locked, window, cx)
+    scroll_area_below(id, body, top, Some(glass), locked, window, cx)
 }
 
 /// [`scroll_area`] whose scrollbar starts `top` down, under what floats over the area's top
@@ -632,7 +632,7 @@ pub fn page_content(
             id,
             body,
             theme.page_header_height,
-            Some(theme.color_surface),
+            Some(theme.color_main_glass),
             false,
             window,
             cx,
@@ -646,7 +646,7 @@ pub fn page_content(
                 // What scrolls up goes soft under the toolbar instead of being cut.
                 .child(crate::patterns::trailing_toolbar(
                     toolbar,
-                    theme.color_surface,
+                    theme.color_main_glass,
                     theme.page_header_height,
                     theme.radius_surface,
                 )),
@@ -742,7 +742,7 @@ pub fn page_under(
         .w_full()
         .child(div().absolute().top_0().left_0().right_0().child(
             crate::patterns::rounded_toolbar_trail(
-                theme.color_surface,
+                theme.color_main_glass,
                 chrome,
                 theme.radius_surface,
             ),

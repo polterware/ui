@@ -86,6 +86,10 @@ pub struct Theme {
     pub color_sidebar_background: Rgba,
     /// `--color-shell-glass`: the wash over the vibrancy sidebar.
     pub color_shell_glass: Rgba,
+    /// The wash over the vibrancy under the main surface (the inset card beside the sidebar):
+    /// darker than [`Theme::color_shell_glass`], still translucent so the blurred desktop reads
+    /// through. There is no CSS counterpart; the web apps keep the main surface opaque.
+    pub color_main_glass: Rgba,
     pub color_surface: Rgba,
     pub color_surface_subtle: Rgba,
     pub color_surface_raised: Rgba,
@@ -408,6 +412,7 @@ impl Theme {
             color_shell_background: rgb(0x161616),
             color_sidebar_background: rgb(0x161616),
             color_shell_glass: rgba(0x13131380),
+            color_main_glass: rgba(0x0b0b0bb8),
             color_surface: rgb(0x1b1b1b),
             color_surface_subtle: rgb(0x242424),
             color_surface_raised: rgb(0x292929),
@@ -643,6 +648,21 @@ mod tests {
         assert!((channel(mixed.r) - 108).abs() <= 1, "{mixed:?}");
         assert!((channel(mixed.g) - 145).abs() <= 1, "{mixed:?}");
         assert!((channel(mixed.b) - 143).abs() <= 1, "{mixed:?}");
+    }
+
+    #[test]
+    fn the_main_glass_is_darker_than_the_sidebar_and_still_translucent() {
+        let theme = Theme::dark();
+        let main = theme.color_main_glass;
+        assert!(
+            main.a > 0.0 && main.a < 1.0,
+            "the main glass must show vibrancy"
+        );
+        let luma = |c: gpui::Rgba| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        assert!(
+            luma(main) < luma(theme.color_shell_glass),
+            "the main surface reads darker than the sidebar's glass"
+        );
     }
 
     #[test]
