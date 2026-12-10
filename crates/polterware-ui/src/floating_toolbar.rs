@@ -70,7 +70,7 @@ impl RenderOnce for FloatingPage {
                         .top_0()
                         .left(px(theme.radius_surface))
                         .right(px(theme.radius_surface))
-                        .child(toolbar_trail(theme.color_main_glass, height)),
+                        .child(toolbar_trail(theme.main_glass_fade(), height)),
                 )
                 .child(self.toolbar)
                 .child(
