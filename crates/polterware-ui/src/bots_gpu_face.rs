@@ -11,6 +11,8 @@
 //! Look: the same face pass `draw_face_pass` replays into a pixmap, over the same body
 //! silhouette. Behavior: gpui's custom-shader primitive, scissored by the renderer to the
 //! content mask; the shader is only responsible for the body clip and its own antialiasing.
+//! The caller paints it inside the avatar's layout layer, so every bot's face shares one draw
+//! order and the renderer submits them in one instanced draw.
 
 use gpui::{Bounds, Pixels, Window};
 

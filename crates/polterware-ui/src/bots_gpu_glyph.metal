@@ -12,7 +12,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant int kImageFloats = 25;
+constant int kImageFloats = 27;
 constant int kVectorHeader = 56;
 constant int kMaxSegments = 96;
 constant int kSegmentFloats = 4;
@@ -40,24 +40,25 @@ vertex GlyphVertex glyph_vertex(uint vid [[vertex_id]],
     return out;
 }
 
-inline float4 piece_texel(texture2d<float> piece, int2 p, int2 size) {
+inline float4 piece_texel(texture2d<float> piece, int2 p, int2 origin, int2 size) {
     p = clamp(p, int2(0), size - 1);
-    return piece.read(uint2(p));
+    return piece.read(uint2(origin + p));
 }
 
-// Bilinear sampling in unbounded texel coordinates, clamped to the piece's edge.
-inline float4 piece_sample(texture2d<float> piece, float2 uv, int2 size, bool bilinear) {
+// Bilinear sampling in unbounded texel coordinates, clamped to the piece's edge inside the
+// shared atlas page.
+inline float4 piece_sample(texture2d<float> piece, float2 uv, int2 origin, int2 size, bool bilinear) {
     if (!bilinear) {
         int2 p = int2(floor(uv));
-        return piece_texel(piece, p, size);
+        return piece_texel(piece, p, origin, size);
     }
     float2 t = uv - 0.5;
     int2 base = int2(floor(t));
     float2 f = t - float2(base);
-    float4 c00 = piece_texel(piece, base, size);
-    float4 c10 = piece_texel(piece, base + int2(1, 0), size);
-    float4 c01 = piece_texel(piece, base + int2(0, 1), size);
-    float4 c11 = piece_texel(piece, base + int2(1, 1), size);
+    float4 c00 = piece_texel(piece, base, origin, size);
+    float4 c10 = piece_texel(piece, base + int2(1, 0), origin, size);
+    float4 c01 = piece_texel(piece, base + int2(0, 1), origin, size);
+    float4 c11 = piece_texel(piece, base + int2(1, 1), origin, size);
     float4 top = mix(c00, c10, f.x);
     float4 bottom = mix(c01, c11, f.x);
     return mix(top, bottom, f.y);
@@ -110,7 +111,8 @@ fragment float4 glyph_image_fragment(GlyphVertex in [[stage_in]],
     }
 
     int2 size = int2(d[12], d[13]);
-    float4 texel = piece_sample(piece, uv * float2(size), size, d[11] > 0.5);
+    int2 origin = int2(int(d[25]), int(d[26]));
+    float4 texel = piece_sample(piece, uv * float2(size), origin, size, d[11] > 0.5);
     float alpha = texel.a;
     if (alpha <= 0.0) {
         discard_fragment();

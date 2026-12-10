@@ -7,6 +7,12 @@
 //! pixel loop: bilinear card sampling with the same edge rules, the side shade, the rim
 //! shadow, and the front-to-back accumulation with the same integer source-over.
 //!
+//! Every card image shares one per-window atlas (`bots_gpu_atlas`), and each instance carries
+//! the rectangle it samples, so the renderer binds the same texture for every bot. The parts of
+//! one bot are painted inside layers whose bounds are the avatar's layout box, which no other
+//! bot overlaps: all bots' matching parts therefore share a draw order, and the renderer merges
+//! them into one instanced draw per part.
+//!
 //! Look: the same card stacks the CPU path draws, so the picture does not change; only the
 //! rasterizer does. Behavior: gpui's custom-shader primitive (`ShaderDesc`, `paint_shader`),
 //! whose fragment is scissored to the content mask. The face pass goes through
@@ -18,6 +24,8 @@
 use gpui::{App, Bounds, Pixels, Window};
 
 use crate::bots::Avatar;
+#[cfg(feature = "gpu-bots")]
+use crate::bots_gpu_atlas::{self, AtlasKey, ImageKind};
 
 #[path = "bots_gpu_face.rs"]
 mod bots_gpu_face;
@@ -114,8 +122,8 @@ pub fn paint_bot_gpu(window: &mut Window, bounds: Bounds<Pixels>, avatar: &Avata
 }
 
 /// [`paint_bot_gpu`] that reuses the packed body, face, and glyph in `cache` while `slot`
-/// and the bot's geometry stay the same. Textures are still resolved through the per-window
-/// cache, so a reused frame only re-binds what `(image id, generation)` already uploaded.
+/// and the bot's geometry stay the same. The card images still resolve through the window's
+/// shared atlas, so a reused frame only patches the atlas origins its instances sample.
 #[cfg(feature = "gpu-bots")]
 pub fn paint_bot_gpu_cached(
     window: &mut Window,
@@ -127,7 +135,6 @@ pub fn paint_bot_gpu_cached(
     use std::time::Instant;
 
     use gpui::{point, px, size};
-    use smallvec::SmallVec;
 
     if !window.supports_custom_shaders() {
         return false;
@@ -155,7 +162,7 @@ pub fn paint_bot_gpu_cached(
             }
         }
     }
-    let Some(frame) = cache.frame.as_ref() else {
+    let Some(frame) = cache.frame.as_mut() else {
         return false;
     };
     if frame.side == 0 || frame.body.is_empty() {
@@ -172,94 +179,70 @@ pub fn paint_bot_gpu_cached(
         origin,
         size(px(side as f32 / scale), px(side as f32 / scale)),
     );
-    // gpui batches consecutive custom primitives with one content mask and binds the first
-    // primitive's textures to the whole chunk. A transparent quad between stacks gives each
-    // stack a batch of its own, so every stack samples its own card.
-    let splitter = Bounds::new(
-        point(
-            origin.x + px(side as f32 / scale * 0.5),
-            origin.y + px(side as f32 / scale * 0.5),
-        ),
-        size(px(1.0), px(1.0)),
-    );
 
-    let window_key = window.window_handle().window_id().as_u64();
     let now = Instant::now();
     let mut painted = false;
-    for instance in &frame.body {
-        let card_key = TextureKey {
+    for instance in &mut frame.body {
+        // The card and its overflow row live in the window's shared atlases, so every stack
+        // binds the same texture pair and the renderer merges the bots into one draw.
+        let card_key = AtlasKey {
             image_id: instance.image_id,
             generation: instance.generation,
-            kind: TextureKind::Card,
+            kind: ImageKind::Card,
         };
-        let card_texture: Option<gpui::CustomTextureId> = WINDOW_TEXTURES.with(|caches| {
-            let mut caches = caches.borrow_mut();
-            let cache = caches.entry(window_key).or_default();
-            if let Some(id) = cache.touch(&card_key, now) {
-                return Some(id);
-            }
+        let card = bots_gpu_atlas::touch_image(window, card_key).or_else(|| {
             let card = avatar.card_image(instance.image_id)?;
-            Some(cache.acquire(
+            bots_gpu_atlas::image(
+                window,
                 card_key,
                 instance.card_width,
                 instance.card_height,
                 card.data(),
-                now,
-                |width, height, pixels| window.create_texture(width, height, pixels),
-            ))
+            )
         });
-        let Some(card_texture) = card_texture else {
+        let Some((card_texture, card_origin)) = card else {
             continue;
         };
-        let slice_texture: Option<gpui::CustomTextureId> =
-            instance.overflow.as_ref().and_then(|bytes| {
-                let key = TextureKey {
-                    image_id: instance.image_id,
-                    generation: instance.slice_generation,
-                    kind: TextureKind::Slices,
-                };
-                WINDOW_TEXTURES.with(|caches| {
-                    let mut caches = caches.borrow_mut();
-                    let cache = caches.entry(window_key).or_default();
-                    if let Some(id) = cache.touch(&key, now) {
-                        return Some(id);
-                    }
-                    Some(cache.acquire(
-                        key,
-                        instance.overflow_width,
-                        1,
-                        bytes,
-                        now,
-                        |width, height, pixels| window.create_texture(width, height, pixels),
-                    ))
-                })
-            });
-
-        let mut textures: SmallVec<[gpui::CustomTextureId; 2]> = SmallVec::new();
-        textures.push(card_texture);
-        if let Some(slices) = slice_texture {
-            textures.push(slices);
-        }
-        window.paint_quad(gpui::fill(splitter, gpui::transparent_black()));
-        window.paint_shader(quad, shader, &instance.bytes, &textures);
+        let slice = instance.overflow.as_ref().and_then(|bytes| {
+            let key = AtlasKey {
+                image_id: instance.image_id,
+                generation: instance.slice_generation,
+                kind: ImageKind::SliceRow,
+            };
+            bots_gpu_atlas::touch_row(window, key)
+                .or_else(|| bots_gpu_atlas::row(window, key, instance.overflow_width, bytes))
+        });
+        // A stack without an overflow row binds the card page at slot 1; the shader never reads
+        // slot 1 while the overflow flag is clear, so the texture set stays uniform.
+        let slice_texture = slice.map_or(card_texture, |(texture, _)| texture);
+        instance.set_origins(card_origin, slice.map_or(0, |(_, origin)| origin[0]));
+        // The layer's bounds are the avatar's layout box, which no other bot overlaps, while
+        // the shader draws the card's full overscan square. Layers give all bots' matching
+        // parts the same draw order, so the renderer can merge them into one instanced draw.
+        window.paint_layer(bounds, |window| {
+            window.paint_shader(
+                quad,
+                shader,
+                &instance.bytes,
+                &[card_texture, slice_texture],
+            );
+        });
         painted = true;
     }
 
     // The body is drawn; the face pass goes through its own shader over it, and the glyph
     // follows in the pass' own order. A face that does not fit is dropped, as before; a
-    // glyph that does not fit makes the caller paint the CPU frame instead.
+    // glyph that does not fit makes the caller paint the CPU frame instead. The face keeps
+    // its layer even when hidden, so every bot's glyph sits at the same part index.
     if painted {
-        bots_gpu_face::paint_face_prepared(window, quad, &frame.face);
+        window.paint_layer(bounds, |window| {
+            bots_gpu_face::paint_face_prepared(window, quad, &frame.face);
+        });
     }
     let glyph = painted
-        && crate::bots_gpu_glyph::paint_glyph_prepared(window, avatar, picture, &frame.glyph);
+        && crate::bots_gpu_glyph::paint_glyph_prepared(window, avatar, bounds, &mut frame.glyph);
 
-    WINDOW_TEXTURES.with(|caches| {
-        let mut caches = caches.borrow_mut();
-        if let Some(cache) = caches.get_mut(&window_key) {
-            cache.sweep_periodic(now, TEXTURE_TTL, |id| window.drop_texture(id));
-        }
-    });
+    bots_gpu_atlas::sweep(window, now);
     painted && glyph
 }
 
@@ -374,13 +357,14 @@ impl PreparedFrame {
 /// `CARD_LAYERS_MAX = 24`, so this leaves headroom; anything longer goes to the overflow
 /// texture described on [`PackedInstance`].
 #[cfg(feature = "gpu-bots")]
-const MAX_INLINE_SLICES: usize = 32;
+pub(crate) const MAX_INLINE_SLICES: usize = 32;
 /// Floats per inline slice: the six inverse-affine numbers, gain, and texture weight.
 #[cfg(feature = "gpu-bots")]
 const SLICE_FLOATS: usize = 8;
-/// Floats before the slices: front map, counts, rim, card size, side colour, bounds.
+/// Floats before the slices: front map, counts, rim, card size, side colour, bounds, and the
+/// atlas origins the paint writes for this frame.
 #[cfg(feature = "gpu-bots")]
-const HEADER_FLOATS: usize = 20;
+const HEADER_FLOATS: usize = 24;
 /// One instance, in floats.
 #[cfg(feature = "gpu-bots")]
 const INSTANCE_FLOATS: usize = HEADER_FLOATS + MAX_INLINE_SLICES * SLICE_FLOATS;
@@ -402,12 +386,17 @@ const INSTANCE_SIZE: usize = INSTANCE_FLOATS * 4;
 /// | 12..14 | side colour `r, g, b`, 0..255 |
 /// | 15 | 1 when slices live in the overflow texture |
 /// | 16..19 | pass bounds `x0, y0, x1, y1` in destination pixels |
-/// | 20 + 8i .. | slice i: `fx_dx, fx_dy, fy_dx, fy_dy, fx0, fy0, gain, texture` |
+/// | 20, 21 | the card's origin in its atlas page, in texels |
+/// | 22 | the slice row's origin in the data atlas, in texels |
+/// | 23 | reserved |
+/// | 24 + 8i .. | slice i: `fx_dx, fx_dy, fy_dx, fy_dy, fx0, fy0, gain, texture` |
 ///
-/// Everything is exactly what bot-avatar's prepared [`bot_avatar::plastic_cap::CardStackPass`]
-/// holds, so the shader does not re-derive spans or inverse maps. The front's visible and
-/// solid row spans are dropped: sampling outside them reads a clear texel, and the solid
-/// shortcut produces the same bytes as the general sample for an opaque texel.
+/// Everything but the atlas origins is exactly what bot-avatar's prepared
+/// [`bot_avatar::plastic_cap::CardStackPass`] holds, so the shader does not re-derive spans or
+/// inverse maps. [`PackedInstance::set_origins`] writes the origins on every paint, because a
+/// page can be repacked between frames. The front's visible and solid row spans are dropped:
+/// sampling outside them reads a clear texel, and the solid shortcut produces the same bytes
+/// as the general sample for an opaque texel.
 ///
 /// When a stack has more than [`MAX_INLINE_SLICES`], its slice table goes to a second
 /// texture: one row, `8 * slices` RGBA8 texels, each float stored as four bytes bitcast from
@@ -460,6 +449,8 @@ fn pack(stack: &bot_avatar::plastic_cap::CardStack) -> Option<PackedInstance> {
     push_f32(&mut floats, y0 as f32);
     push_f32(&mut floats, x1 as f32);
     push_f32(&mut floats, y1 as f32);
+    // The atlas origins are filled per paint by `set_origins`.
+    floats.extend_from_slice(&[0.0; 4]);
     for index in 0..MAX_INLINE_SLICES {
         match pass.slices.get(index) {
             Some(slice) => {
@@ -512,6 +503,24 @@ fn pack(stack: &bot_avatar::plastic_cap::CardStack) -> Option<PackedInstance> {
 }
 
 #[cfg(feature = "gpu-bots")]
+impl PackedInstance {
+    /// Write the atlas origins the frame's paint resolved: the card rectangle's top-left and
+    /// the overflow row's left edge. They change when a page is repacked, so they are patched
+    /// over the cached instance instead of being baked once.
+    fn set_origins(&mut self, card: [u32; 2], slice_x: u32) {
+        write_f32(&mut self.bytes, 20, card[0] as f32);
+        write_f32(&mut self.bytes, 21, card[1] as f32);
+        write_f32(&mut self.bytes, 22, slice_x as f32);
+    }
+}
+
+#[cfg(feature = "gpu-bots")]
+fn write_f32(bytes: &mut [u8], index: usize, value: f32) {
+    let at = index * 4;
+    bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+}
+
+#[cfg(feature = "gpu-bots")]
 fn push_f32(out: &mut Vec<f32>, value: f32) {
     out.push(value);
 }
@@ -526,150 +535,10 @@ fn push_map(out: &mut Vec<f32>, map: bot_avatar::plastic_cap::CardMap) {
     out.push(map.fy0);
 }
 
-// ---------------------------------------------------------------------------------------
-// Per-window texture cache
-// ---------------------------------------------------------------------------------------
-
-/// How long a card texture stays after its last use.
-#[cfg(feature = "gpu-bots")]
-const TEXTURE_TTL: std::time::Duration = std::time::Duration::from_secs(3);
-
-#[cfg(feature = "gpu-bots")]
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum TextureKind {
-    Card,
-    Slices,
-}
-
-#[cfg(feature = "gpu-bots")]
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct TextureKey {
-    image_id: u64,
-    generation: u64,
-    kind: TextureKind,
-}
-
-#[cfg(feature = "gpu-bots")]
-struct TextureEntry<Id> {
-    id: Id,
-    width: u32,
-    height: u32,
-    last_used: std::time::Instant,
-}
-
-/// Renderer-owned card textures for one window, keyed by (image id, generation).
-#[cfg(feature = "gpu-bots")]
-struct TextureCache<Id> {
-    entries: std::collections::HashMap<TextureKey, TextureEntry<Id>>,
-    /// When the entries were last swept, so a paint does not walk the map every time.
-    last_sweep: Option<std::time::Instant>,
-}
-
-#[cfg(feature = "gpu-bots")]
-impl<Id> Default for TextureCache<Id> {
-    fn default() -> Self {
-        Self {
-            entries: std::collections::HashMap::new(),
-            last_sweep: None,
-        }
-    }
-}
-
-#[cfg(feature = "gpu-bots")]
-impl<Id: Copy> TextureCache<Id> {
-    /// The texture for `key` when it was already uploaded for this `(image id, generation)`,
-    /// refreshing its eviction clock. This is the no-upload, no-pixel-lookup path a reused
-    /// frame takes for every stack.
-    fn touch(&mut self, key: &TextureKey, now: std::time::Instant) -> Option<Id> {
-        let entry = self.entries.get_mut(key)?;
-        entry.last_used = now;
-        Some(entry.id)
-    }
-
-    /// The texture for `key`, uploading it when this is the first use or when a different
-    /// generation was requested. A hit refreshes the eviction clock.
-    fn acquire(
-        &mut self,
-        key: TextureKey,
-        width: u32,
-        height: u32,
-        pixels: &[u8],
-        now: std::time::Instant,
-        upload: impl FnOnce(u32, u32, &[u8]) -> Id,
-    ) -> Id {
-        if let Some(entry) = self.entries.get_mut(&key) {
-            debug_assert_eq!((entry.width, entry.height), (width, height));
-            entry.last_used = now;
-            return entry.id;
-        }
-        let id = upload(width, height, pixels);
-        self.entries.insert(
-            key,
-            TextureEntry {
-                id,
-                width,
-                height,
-                last_used: now,
-            },
-        );
-        id
-    }
-
-    /// Release the textures no paint has used for `ttl`, at most once a second: eviction
-    /// does not need to run on every paint of a slot.
-    fn sweep_periodic(
-        &mut self,
-        now: std::time::Instant,
-        ttl: std::time::Duration,
-        drop: impl FnMut(Id),
-    ) {
-        let due = self.last_sweep.is_none_or(|last| {
-            now.saturating_duration_since(last) >= std::time::Duration::from_secs(1)
-        });
-        if !due {
-            return;
-        }
-        self.last_sweep = Some(now);
-        self.sweep(now, ttl, drop);
-    }
-
-    /// Release the textures no paint has used for `ttl`.
-    fn sweep(
-        &mut self,
-        now: std::time::Instant,
-        ttl: std::time::Duration,
-        mut drop: impl FnMut(Id),
-    ) {
-        self.entries.retain(|_, entry| {
-            if now.saturating_duration_since(entry.last_used) >= ttl {
-                drop(entry.id);
-                false
-            } else {
-                true
-            }
-        });
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-#[cfg(feature = "gpu-bots")]
-thread_local! {
-    /// One cache per window id. The paint thread owns it; textures belong to the window's
-    /// renderer and are dropped through that window.
-    static WINDOW_TEXTURES: std::cell::RefCell<
-        std::collections::HashMap<u64, TextureCache<gpui::CustomTextureId>>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
 #[cfg(all(test, feature = "gpu-bots"))]
 mod tests {
     use super::*;
     use bot_avatar::plastic_cap::{CardMap, CardSlice, CardSlicePass, CardStack, CardStackPass};
-    use std::time::{Duration, Instant};
 
     fn map() -> CardMap {
         CardMap {
@@ -746,6 +615,8 @@ mod tests {
         assert_eq!(values[12..15], [10.0, 20.0, 30.0]);
         assert_eq!(values[15], 0.0);
         assert_eq!(values[16..20], [1.0, 2.0, 9.0, 10.0]);
+        // The atlas origins are zero until a paint resolves them.
+        assert_eq!(values[20..24], [0.0, 0.0, 0.0, 0.0]);
         // Slice 1 is the second table entry, not the first: order is nearest first.
         assert_eq!(values[HEADER_FLOATS + SLICE_FLOATS + 6], 201.0);
         assert_eq!(values[HEADER_FLOATS + SLICE_FLOATS + 7], 101.0);
@@ -754,6 +625,22 @@ mod tests {
         let mut empty = stack(0);
         empty.pass = None;
         assert!(pack(&empty).is_none());
+    }
+
+    #[gpui::test]
+    fn a_paint_patches_the_atlas_origins_over_the_cached_instance(cx: &mut gpui::TestAppContext) {
+        let _ = cx;
+        let mut packed = pack(&stack(2)).expect("packed");
+        packed.set_origins([192, 64], 320);
+        let values = floats(&packed.bytes);
+        assert_eq!(values[20..24], [192.0, 64.0, 320.0, 0.0]);
+        // The stack's own data is untouched.
+        assert_eq!(values[6], 2.0);
+        assert_eq!(values[HEADER_FLOATS + 6], 200.0);
+        // A repack moves the origins without rebuilding the frame.
+        packed.set_origins([0, 128], 0);
+        let values = floats(&packed.bytes);
+        assert_eq!(values[20..23], [0.0, 128.0, 0.0]);
     }
 
     #[gpui::test]
@@ -803,56 +690,5 @@ mod tests {
         // A state or size change drops the frame, so the next paint repacks it.
         cache.invalidate();
         assert!(cache.needs_prepare(3));
-    }
-
-    fn key(image_id: u64, generation: u64) -> TextureKey {
-        TextureKey {
-            image_id,
-            generation,
-            kind: TextureKind::Card,
-        }
-    }
-
-    #[gpui::test]
-    fn a_card_texture_is_uploaded_once_per_generation(cx: &mut gpui::TestAppContext) {
-        let _ = cx;
-        let mut cache: TextureCache<u64> = TextureCache::default();
-        let now = Instant::now();
-        let next = std::cell::Cell::new(0);
-        let upload = |_: u32, _: u32, _: &[u8]| {
-            next.set(next.get() + 1);
-            next.get()
-        };
-        let first = cache.acquire(key(1, 10), 2, 2, &[0; 16], now, upload);
-        let again = cache.acquire(key(1, 10), 2, 2, &[0; 16], now, upload);
-        assert_eq!(first, again);
-        assert_eq!(next.get(), 1);
-        // A new generation of the same image is a different texture.
-        let rebuilt = cache.acquire(key(1, 11), 2, 2, &[0; 16], now, upload);
-        assert_ne!(first, rebuilt);
-        assert_eq!(next.get(), 2);
-        assert_eq!(cache.len(), 2);
-    }
-
-    #[gpui::test]
-    fn unused_textures_are_dropped_after_the_ttl(cx: &mut gpui::TestAppContext) {
-        let _ = cx;
-        let mut cache: TextureCache<u64> = TextureCache::default();
-        let start = Instant::now();
-        let next = std::cell::Cell::new(0);
-        let upload = |_: u32, _: u32, _: &[u8]| {
-            next.set(next.get() + 1);
-            next.get()
-        };
-        let kept = cache.acquire(key(1, 1), 1, 1, &[0; 4], start, upload);
-        let stale = cache.acquire(key(2, 1), 1, 1, &[0; 4], start, upload);
-        let later = start + Duration::from_secs(2);
-        assert_eq!(cache.acquire(key(1, 1), 1, 1, &[0; 4], later, upload), kept);
-        let mut dropped = Vec::new();
-        cache.sweep(start + Duration::from_secs(4), TEXTURE_TTL, |id| {
-            dropped.push(id)
-        });
-        assert_eq!(dropped, vec![stale]);
-        assert_eq!(cache.len(), 1);
     }
 }
