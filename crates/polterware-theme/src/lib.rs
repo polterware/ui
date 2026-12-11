@@ -91,10 +91,10 @@ pub struct Theme {
     /// translucent so the blurred desktop shows through. There is no CSS counterpart; the web apps
     /// keep the main surface opaque.
     ///
-    /// It is a dark grey (0x1a1a1a) at 44%: a frosted, milky wash that reads more matte and less
+    /// It is a dark grey (0x1a1a1a) at 29%: a frosted, milky wash that reads more matte and less
     /// like a black tint, dark enough to read darker than the sidebar's glass, light enough that
     /// the vibrancy still shows. `POLTERWARE_MAIN_GLASS` overrides it, as hex `RRGGBBAA` (such as
-    /// `1a1a1a70`), when [`Theme::dark`] builds the theme; a value that is not 8 hex digits is
+    /// `1a1a1a4a`), when [`Theme::dark`] builds the theme; a value that is not 8 hex digits is
     /// ignored. Fades and trails laid over this card take [`Theme::main_glass_fade`], never this
     /// color, or they stack a second wash and the top of a page reads as a band.
     pub color_main_glass: Rgba,
@@ -407,13 +407,13 @@ pub fn fade(color: Rgba, alpha: f32) -> Rgba {
 /// The env var that overrides [`Theme::color_main_glass`] with a hex `RRGGBBAA` value.
 pub const MAIN_GLASS_ENV: &str = "POLTERWARE_MAIN_GLASS";
 
-/// [`Theme::color_main_glass`]: dark grey (0x1a1a1a) at 44%, or the `POLTERWARE_MAIN_GLASS`
+/// [`Theme::color_main_glass`]: dark grey (0x1a1a1a) at 29%, or the `POLTERWARE_MAIN_GLASS`
 /// override when it parses.
 fn main_glass() -> Rgba {
     std::env::var(MAIN_GLASS_ENV)
         .ok()
         .and_then(|value| parse_main_glass(&value))
-        .unwrap_or_else(|| rgba(0x1a1a1a70))
+        .unwrap_or_else(|| rgba(0x1a1a1a4a))
 }
 
 /// An `RRGGBBAA` hex color (an optional leading `#` is allowed), or `None` when it is not eight
