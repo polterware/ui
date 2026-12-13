@@ -151,6 +151,8 @@ icons! {
     Square => "square",
     SquareChevronRight => "square-chevron-right",
     SquareTerminal => "square-terminal",
+    Star => "star",
+    StarFill => "star-fill",
     StickyNote => "sticky-note",
     Sun => "sun",
     Moon => "moon",

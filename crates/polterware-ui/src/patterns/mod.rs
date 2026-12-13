@@ -20,11 +20,14 @@ pub mod dashboard_grid;
 pub mod detail_panel;
 pub mod dialog;
 pub mod document_page;
+pub mod empty_state;
+pub mod icon_rail;
 pub mod jump_to_end;
 pub mod message_composer;
 pub mod morph;
 #[cfg(feature = "bots")]
 pub mod page_empty;
+pub mod page_header;
 pub mod peek;
 pub mod prompt_cards;
 pub mod property_pills;
@@ -88,6 +91,8 @@ pub use document_page::{
     DOCUMENT_COLUMN, DocumentPage, RAIL_BUTTON_RADIUS, document_footer, document_group,
     document_group_body, document_group_with, document_title, rail_select,
 };
+pub use empty_state::{EmptyState, empty_state_list};
+pub use icon_rail::{ICON_RAIL_WIDTH, IconRailItem, icon_rail, rail_divider};
 pub use jump_to_end::{JUMP_TO_END_REST, jump_to_end};
 pub use message_composer::{
     ComposerAction, MESSAGE_COMPOSER_MAX_HEIGHT, MESSAGE_COMPOSER_RADIUS, MessageComposer,
@@ -96,6 +101,7 @@ pub use message_composer::{
 pub use morph::{MORPH_WIDTH, Morph, MorphAlign};
 #[cfg(feature = "bots")]
 pub use page_empty::{MascotMood, list_empty, page_empty, page_empty_action, page_empty_with};
+pub use page_header::{PageHeader, pill_tabs};
 pub use peek::{Peek, peek, peek_chip, peek_section};
 pub use prompt_cards::{
     PickHandler as PromptPickHandler, PromptCard, prompt_card_grid, template_card_grid,
