@@ -25,6 +25,7 @@ use crate::patterns::settings_dialog::{
 use crate::patterns::sidebar_item::SidebarItem;
 use crate::scroll::{GUTTER, ScrollAxis, ScrollGeometry, scrollbar, use_scroll};
 use crate::theme::{Theme, tw};
+use crate::window_drag::WindowDragRegion;
 
 /// The page heading's bar, as tall as every page's toolbar.
 const HEADER: f32 = 44.0;
@@ -302,6 +303,7 @@ impl SettingsPage {
             .h_full()
             .flex_none()
             .overflow_hidden()
+            .window_drag_region()
             .flex()
             .flex_col()
             .child(
@@ -310,7 +312,7 @@ impl SettingsPage {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .pt(px(6.5 + 4.0))
+                    .pt(px(theme.titlebar_height + 6.5 + 4.0))
                     .px(px(theme.space_2))
                     .pb(px(theme.space_1))
                     .flex()
@@ -466,6 +468,7 @@ impl RenderOnce for SettingsPage {
                     .flex_1()
                     .min_w(px(0.0))
                     .h_full()
+                    .pt(px(theme.space_2))
                     .pr(px(theme.space_2))
                     .pb(px(theme.space_2))
                     .child(main_surface(panel, &theme)),
