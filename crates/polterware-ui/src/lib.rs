@@ -133,6 +133,7 @@ pub use patterns::{
     rail_section, rail_toggle_label, readings, settings_group, settings_row, toolbar,
     toolbar_center, trailing_toolbar,
 };
+pub use patterns::{ChipRow, PropertyRow, SideCard};
 pub use patterns::{
     DOCUMENT_COLUMN, DocumentPage, RAIL_BUTTON_RADIUS, TagPicker, TagPickerEvent, document_footer,
     document_group, document_group_body, document_title,
