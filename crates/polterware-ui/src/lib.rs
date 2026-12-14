@@ -138,6 +138,7 @@ pub use patterns::{
     DOCUMENT_COLUMN, DocumentPage, RAIL_BUTTON_RADIUS, TagPicker, TagPickerEvent, document_footer,
     document_group, document_group_body, document_title,
 };
+pub use patterns::{DetailPane, TWO_PANE_LIST_WIDTH, TwoPane, detail_pane, two_pane};
 #[cfg(feature = "bots")]
 pub use patterns::{MascotMood, list_empty, page_empty, page_empty_action, page_empty_with};
 pub use patterns::{TAIL_FADE, TailLine, TailPreview, TailTone, tail_preview};

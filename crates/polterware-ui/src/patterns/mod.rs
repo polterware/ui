@@ -55,6 +55,7 @@ pub mod tail_preview;
 pub mod title_tabs;
 pub mod toolbar;
 pub mod tree_view;
+pub mod two_pane;
 pub mod usage_cards;
 
 pub use archived_list::{ArchivedItem, ArchivedList, ArchivedListEvent};
@@ -159,4 +160,5 @@ pub use tree_view::{
     SelectHandler as TreeSelectHandler, ToggleHandler as TreeToggleHandler, TreeNode, TreeState,
     TreeView, tree_view,
 };
+pub use two_pane::{DetailPane, TWO_PANE_LIST_WIDTH, TwoPane, detail_pane, two_pane};
 pub use usage_cards::{StatTile, UsageCard, UsageMeter, card_grid, grid_columns};
