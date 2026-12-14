@@ -28,7 +28,9 @@ use gpui::{
 };
 
 use super::composer::{composer_card, dialog_footer, solid_composer_field};
+use super::create_more::create_more;
 use super::dialog::DialogPresence;
+use super::discard_prompt::{DISCARD_QUESTION, discard_prompt};
 use super::property_pills::{Property, PropertyPills, PropertyPillsEvent};
 use super::shell::modal_layer;
 use crate::Dismiss;
@@ -191,6 +193,10 @@ pub struct Composer {
     /// The title takes the focus on the next frame: the next record after Create more.
     refocus: bool,
     body: Option<ComposerBody>,
+    /// Host content above the title, such as the Card and Run tabs.
+    header: Option<ComposerBody>,
+    /// A close was asked for while the draft still holds something: it asks first.
+    confirm_discard: bool,
 }
 
 /// `ComposerProps.body`: host content below the properties, such as a template grid.
@@ -247,6 +253,8 @@ impl Composer {
             inline: false,
             refocus: false,
             body: None,
+            header: None,
+            confirm_discard: false,
         }
     }
 
@@ -261,6 +269,36 @@ impl Composer {
     /// Sets the optional body slot, as in Electron's Composer. Apps own its data and actions.
     pub fn set_body(&mut self, body: Option<ComposerBody>) {
         self.body = body;
+    }
+
+    /// Sets the slot above the title, such as the Card and Run tabs a create dialog switches
+    /// between. Apps own its data and actions.
+    pub fn set_header(&mut self, header: Option<ComposerBody>) {
+        self.header = header;
+    }
+
+    /// Changes what the submit button says, as a dialog's tabs change what it creates.
+    pub fn set_submit_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.spec.submit_label = label.into();
+        cx.notify();
+    }
+
+    /// Shows or hides Create more, as a dialog whose tabs do not both create records needs.
+    pub fn set_create_more(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.spec.create_more != enabled {
+            self.spec.create_more = enabled;
+            cx.notify();
+        }
+    }
+
+    /// Changes the description's placeholder, as a dialog's tabs change the field's meaning.
+    pub fn set_description_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.spec.description_placeholder = Some(placeholder.into());
+        cx.notify();
     }
 
     /// Opens it as `spec` says, with `properties`, the fields set to its initial values and
@@ -384,15 +422,57 @@ impl Composer {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.presence.set_open(false) {
             self.busy = false;
+            self.confirm_discard = false;
             cx.emit(ComposerEvent::Closed);
             cx.notify();
         }
+    }
+
+    /// Whether the fields hold anything a close would throw away.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        let text = |field: &Entity<TextInput>| !field.read(cx).text().trim().is_empty();
+        text(&self.title)
+            || self
+                .spec
+                .description_placeholder
+                .as_ref()
+                .is_some_and(|_| text(&self.description))
+            || self
+                .spec
+                .why_placeholder
+                .as_ref()
+                .is_some_and(|_| text(&self.why))
+            || self.fields.iter().any(text)
+            || self
+                .dates
+                .iter()
+                .any(|(_, picker)| picker.read(cx).value().is_some())
+    }
+
+    /// Whether it is asking before it throws a draft away.
+    pub fn is_confirming_discard(&self) -> bool {
+        self.confirm_discard
+    }
+
+    /// Keeps the draft: the answer to the discard question.
+    pub fn keep_editing(&mut self, cx: &mut Context<Self>) {
+        if self.confirm_discard {
+            self.confirm_discard = false;
+            cx.notify();
+        }
+    }
+
+    /// Throws the draft away: the answer to the discard question.
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        self.confirm_discard = false;
+        self.close(cx);
     }
 
     /// Answers a [`ComposerEvent::Submit`]: `written` false keeps the draft to try again;
     /// true closes it, or clears the fields for the next record while Create more is on.
     pub fn finish(&mut self, written: bool, cx: &mut Context<Self>) {
         self.busy = false;
+        self.confirm_discard = false;
         if written {
             if self.spec.create_more && self.more.read(cx).is_on() {
                 for field in [&self.title, &self.description, &self.why]
@@ -468,11 +548,22 @@ impl Composer {
         cx.notify();
     }
 
-    /// Close, Escape, or the scrim: nothing while a write is under way.
+    /// Close, Escape, or the scrim: nothing while a write is under way, and a draft it still
+    /// holds asks before it goes.
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if !self.busy {
-            self.close(cx);
+        if self.busy {
+            return;
         }
+        if self.confirm_discard {
+            self.keep_editing(cx);
+            return;
+        }
+        if self.is_dirty(cx) {
+            self.confirm_discard = true;
+            cx.notify();
+            return;
+        }
+        self.close(cx);
     }
 
     fn title_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,25 +575,7 @@ impl Composer {
     }
 
     fn create_more(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = *Theme::global(cx);
-        let more = self.more.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .text_size(px(12.5))
-            .text_color(theme.color_text_secondary)
-            .child(self.more.clone())
-            .child(
-                div()
-                    .id("composer-create-more")
-                    .cursor_pointer()
-                    .child("Create more")
-                    .on_click(move |_, window, cx| {
-                        more.update(cx, |more, cx| more.toggle(window, cx));
-                    }),
-            )
-            .into_any_element()
+        create_more("composer-create-more", self.more.clone(), cx)
     }
 }
 
@@ -556,6 +629,30 @@ impl Render for Composer {
             .root_scaled()
             .on_close(close.clone())
             .on_expand(self.on_expand.clone());
+        if let Some(header) = &self.header {
+            card = card.child(header(window, cx));
+        }
+        if self.confirm_discard {
+            let keep: crate::Handler = {
+                let view = view.clone();
+                std::rc::Rc::new(move |_, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| this.keep_editing(cx));
+                })
+            };
+            let discard: crate::Handler = {
+                let view = view.clone();
+                std::rc::Rc::new(move |_, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| this.discard(cx));
+                })
+            };
+            card = card.child(discard_prompt(
+                "composer-discard",
+                DISCARD_QUESTION,
+                keep,
+                discard,
+                &theme,
+            ));
+        }
         if !self.spec.crumbs.is_empty() {
             card = card.child(
                 div()
@@ -838,9 +935,60 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(submits(&events)[0].title, "Keep one writer");
         cx.update(|_, cx| composer.update(cx, |c, cx| c.finish(false, cx)));
+        // A failed write keeps the draft; Escape asks before it throws the draft away.
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|_, cx| composer.read(cx).is_confirming_discard()));
+        cx.update(|_, cx| composer.update(cx, |c, cx| c.discard(cx)));
+        assert!(!cx.update(|_, cx| composer.read(cx).is_open()));
+        assert_eq!(events.borrow().last(), Some(&ComposerEvent::Closed));
+    }
+
+    #[gpui::test]
+    fn escape_on_a_half_filled_composer_asks_before_discarding(cx: &mut TestAppContext) {
+        let spec = ComposerSpec::new("Doc title", "Create doc").description("Write in Markdown…");
+        let (composer, events, cx) = composer(cx, spec);
+        // Empty, Escape closes without asking.
         cx.simulate_keystrokes("escape");
         assert!(!cx.update(|_, cx| composer.read(cx).is_open()));
         assert_eq!(events.borrow().last(), Some(&ComposerEvent::Closed));
+
+        // Half-filled, Escape asks; Keep editing keeps the draft.
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.open(
+                    ComposerSpec::new("Doc title", "Create doc").description("Write in Markdown…"),
+                    Vec::new(),
+                    window,
+                    cx,
+                )
+            });
+        });
+        crate::test_support::draw(cx);
+        cx.simulate_input("Draft");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|_, cx| composer.read(cx).is_open()));
+        assert!(cx.update(|_, cx| composer.read(cx).is_confirming_discard()));
+        assert_eq!(
+            cx.update(|_, cx| composer.read(cx).draft(cx).title),
+            "Draft"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|_, cx| {
+            let composer = composer.read(cx);
+            composer.is_open() && !composer.is_confirming_discard()
+        }));
+        // Discard closes without saving.
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| composer.update(cx, |composer, cx| composer.discard(cx)));
+        assert!(!cx.update(|_, cx| composer.read(cx).is_open()));
+        assert_eq!(events.borrow().last(), Some(&ComposerEvent::Closed));
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, ComposerEvent::Submit(_))),
+            "discarding writes nothing"
+        );
     }
 
     #[gpui::test]
