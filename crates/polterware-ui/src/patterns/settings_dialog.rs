@@ -60,6 +60,12 @@ fn section_scroll(window: &mut Window, cx: &mut App) -> gpui::Entity<SectionScro
     })
 }
 
+/// Points the section anchors at `handle`, the scroll of the page that holds them, so a
+/// search result can scroll its setting into view.
+pub(crate) fn bind_section_scroll(handle: gpui::ScrollHandle, window: &mut Window, cx: &mut App) {
+    section_scroll(window, cx).update(cx, |state, _| state.handle = handle);
+}
+
 /// `SettingsDialog.openResult`: remember the destination until its section mounts, then
 /// align it at `scroll-mt-2`. Like gpui-kit's Settings pages, scrolling belongs to the panel.
 pub fn scroll_to_settings_section(
@@ -118,10 +124,12 @@ const TRAIL: f32 = 56.0;
 /// One section in the rail.
 #[derive(Clone)]
 pub struct SettingsNavItem {
-    id: SharedString,
-    label: SharedString,
-    icon: Option<Icon>,
-    group: Option<SharedString>,
+    pub(crate) id: SharedString,
+    pub(crate) label: SharedString,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) group: Option<SharedString>,
+    /// The page leaves Settings (a link to another surface), so its row shows so.
+    pub(crate) leaves: bool,
 }
 
 impl SettingsNavItem {
@@ -131,6 +139,7 @@ impl SettingsNavItem {
             label: label.into(),
             icon: None,
             group: None,
+            leaves: false,
         }
     }
 
@@ -143,6 +152,24 @@ impl SettingsNavItem {
     pub fn group(mut self, group: impl Into<SharedString>) -> Self {
         self.group = Some(group.into());
         self
+    }
+
+    /// The row opens another surface instead of a page of Settings.
+    pub fn leaves(mut self) -> Self {
+        self.leaves = true;
+        self
+    }
+
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    pub fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    pub fn group_label(&self) -> Option<&SharedString> {
+        self.group.as_ref()
     }
 }
 

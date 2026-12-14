@@ -40,6 +40,7 @@ pub mod scroll_fade;
 pub mod selection_toolbar;
 pub mod settings_dialog;
 pub mod settings_group;
+pub mod settings_page;
 pub mod settings_row;
 pub mod settings_section;
 pub mod shell;
@@ -133,6 +134,7 @@ pub use settings_dialog::{
     settings_anchor, settings_content_height, settings_dialog, settings_size,
 };
 pub use settings_group::{SettingsGroup, settings_group, settings_group_gap};
+pub use settings_page::{SettingsPage, settings_page};
 pub use settings_row::{SettingsRow, settings_row};
 pub use settings_section::{SETTINGS_SECTION_GAP, SettingsSection, settings_section};
 pub use shell::{AnchorSlot, main_surface, modal_layer, window_anchor, window_layer};
