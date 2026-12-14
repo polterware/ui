@@ -9,6 +9,7 @@
 pub mod archived_list;
 pub mod board;
 pub mod chat_bubble;
+pub mod chip_row;
 pub mod collapsible_section;
 pub mod commander;
 pub mod composer;
@@ -31,6 +32,7 @@ pub mod page_header;
 pub mod peek;
 pub mod prompt_cards;
 pub mod property_pills;
+pub mod property_row;
 pub mod rail;
 pub mod rail_page;
 pub mod resizable_panel;
@@ -41,6 +43,7 @@ pub mod settings_group;
 pub mod settings_row;
 pub mod settings_section;
 pub mod shell;
+pub mod side_card;
 pub mod sidebar_item;
 #[cfg(feature = "bots")]
 pub mod start_page;
@@ -57,6 +60,7 @@ pub use board::{
     board, column_at,
 };
 pub use chat_bubble::{ChatBubble, collapsed_text};
+pub use chip_row::ChipRow;
 pub use collapsible_section::{CollapsibleSection, SectionBody, SectionClip};
 pub use commander::{
     COMMANDER_GROUP_GAP, COMMANDER_HEADING_H, COMMANDER_HEIGHT, COMMANDER_INSET,
@@ -110,6 +114,7 @@ pub use property_pills::{
     PICKER_WIDTH, Property, PropertyOption, PropertyPicker, PropertyPickerEvent, PropertyPills,
     PropertyPillsEvent, PropertyTokenEvent,
 };
+pub use property_row::PropertyRow;
 pub use rail::{rail_card, rail_group};
 pub use rail_page::{
     PageWidth, RailGroup, RailPresence, RailState, WIDE_MEASURE, rail_page_body,
@@ -131,6 +136,7 @@ pub use settings_group::{SettingsGroup, settings_group, settings_group_gap};
 pub use settings_row::{SettingsRow, settings_row};
 pub use settings_section::{SETTINGS_SECTION_GAP, SettingsSection, settings_section};
 pub use shell::{AnchorSlot, main_surface, modal_layer, window_anchor, window_layer};
+pub use side_card::SideCard;
 pub use sidebar_item::{SidebarItem, SidebarSectionLabel};
 #[cfg(feature = "bots")]
 pub use start_page::{MoreHandler, StartRow, start_page, start_section};
