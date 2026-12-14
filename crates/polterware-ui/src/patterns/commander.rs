@@ -220,6 +220,16 @@ impl CommanderGroup {
         self.items.extend(items);
         self
     }
+
+    /// The heading, empty for a group with none.
+    pub fn name(&self) -> SharedString {
+        self.label.clone().unwrap_or_default()
+    }
+
+    /// The commands under this heading.
+    pub fn commands(&self) -> impl Iterator<Item = &CommanderItem> {
+        self.items.iter()
+    }
 }
 
 /// What the palette tells its app.

@@ -1142,9 +1142,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_panel_slides_in_and_lets_the_list_take_presses_while_it_leaves(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_panel_slides_in_and_lets_the_list_take_presses_while_it_leaves(cx: &mut TestAppContext) {
         let hits = Rc::new(Cell::new(0));
         let wheels = Rc::new(Cell::new(0));
         let closes = Rc::new(Cell::new(0));
@@ -1189,7 +1187,9 @@ mod tests {
                 .into_any_element()
         });
 
-        let close = cx.debug_bounds("panel-close").expect("Close draws on the way in");
+        let close = cx
+            .debug_bounds("panel-close")
+            .expect("Close draws on the way in");
         assert!(
             f32::from(close.right()) > 980.0 + 4.0,
             "it starts 16px to the right of rest, right edge {}",
@@ -1224,9 +1224,21 @@ mod tests {
             .expect("Close stays through the exit");
         cx.simulate_event(wheel(close.center()));
         cx.simulate_click(close.center(), Modifiers::none());
-        assert_eq!(closes.get(), 1, "Close takes nothing while the panel leaves");
-        assert_eq!(wheels.get(), 1, "the list takes the wheel while the panel leaves");
-        assert_eq!(hits.get(), 1, "the list takes the press while the panel leaves");
+        assert_eq!(
+            closes.get(),
+            1,
+            "Close takes nothing while the panel leaves"
+        );
+        assert_eq!(
+            wheels.get(),
+            1,
+            "the list takes the wheel while the panel leaves"
+        );
+        assert_eq!(
+            hits.get(),
+            1,
+            "the list takes the press while the panel leaves"
+        );
 
         // debug_bounds keeps a selector after the element is gone, so the presence is the
         // record of whether this frame still drew it.

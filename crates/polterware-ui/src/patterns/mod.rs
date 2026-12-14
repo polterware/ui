@@ -16,10 +16,12 @@ pub mod composer;
 pub mod composer_form;
 pub mod confirm;
 pub mod context_menu;
+pub mod create_more;
 pub mod dashboard;
 pub mod dashboard_grid;
 pub mod detail_panel;
 pub mod dialog;
+pub mod discard_prompt;
 pub mod document_page;
 pub mod empty_state;
 pub mod icon_rail;
@@ -76,6 +78,7 @@ pub use composer::{
 pub use composer_form::{Composer, ComposerDraft, ComposerEvent, ComposerSpec};
 pub use confirm::{CancelAction, ConfirmAction, ConfirmDialog};
 pub use context_menu::{ContextMenu, menu_height, place as place_menu};
+pub use create_more::{CREATE_MORE_LABEL, create_more, create_more_on};
 pub use dashboard::{DashboardCard, Level, Meter, PickRow, Reading, headline, meters, readings};
 pub use dashboard_grid::{
     CardBox, CardGrip, Cell, DASHBOARD_CELL_MIN, DASHBOARD_DWELL, DASHBOARD_GAP, DASHBOARD_ROW,
@@ -92,6 +95,7 @@ pub use dialog::{
     DIALOG_SCALE_FROM, Dialog, DialogPose, DialogPresence, DialogSize, Field, dialog, field,
     form_stack,
 };
+pub use discard_prompt::{DISCARD_QUESTION, discard_prompt};
 pub use document_page::{
     DOCUMENT_COLUMN, DocumentPage, RAIL_BUTTON_RADIUS, document_footer, document_group,
     document_group_body, document_group_with, document_title, rail_select,
