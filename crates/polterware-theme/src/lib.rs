@@ -91,10 +91,10 @@ pub struct Theme {
     /// translucent so the blurred desktop shows through. There is no CSS counterpart; the web apps
     /// keep the main surface opaque.
     ///
-    /// It is a dark grey (0x1a1a1a) at 29%: a frosted, milky wash that reads more matte and less
+    /// It is a dark grey (0x101010) at 22%: a frosted, milky wash that reads more matte and less
     /// like a black tint, dark enough to read darker than the sidebar's glass, light enough that
     /// the vibrancy still shows. `POLTERWARE_MAIN_GLASS` overrides it, as hex `RRGGBBAA` (such as
-    /// `1a1a1a4a`), when [`Theme::dark`] builds the theme; a value that is not 8 hex digits is
+    /// `10101038`), when [`Theme::dark`] builds the theme; a value that is not 8 hex digits is
     /// ignored. Fades and trails laid over this card take [`Theme::main_glass_fade`], never this
     /// color, or they stack a second wash and the top of a page reads as a band.
     pub color_main_glass: Rgba,
@@ -407,13 +407,13 @@ pub fn fade(color: Rgba, alpha: f32) -> Rgba {
 /// The env var that overrides [`Theme::color_main_glass`] with a hex `RRGGBBAA` value.
 pub const MAIN_GLASS_ENV: &str = "POLTERWARE_MAIN_GLASS";
 
-/// [`Theme::color_main_glass`]: dark grey (0x1a1a1a) at 29%, or the `POLTERWARE_MAIN_GLASS`
+/// [`Theme::color_main_glass`]: dark grey (0x101010) at 22%, or the `POLTERWARE_MAIN_GLASS`
 /// override when it parses.
 fn main_glass() -> Rgba {
     std::env::var(MAIN_GLASS_ENV)
         .ok()
         .and_then(|value| parse_main_glass(&value))
-        .unwrap_or_else(|| rgba(0x1a1a1a4a))
+        .unwrap_or_else(|| rgba(0x10101038))
 }
 
 /// An `RRGGBBAA` hex color (an optional leading `#` is allowed), or `None` when it is not eight
@@ -428,12 +428,12 @@ fn parse_main_glass(value: &str) -> Option<Rgba> {
 }
 
 impl Theme {
-    /// [`Theme::color_main_glass`] at no more than half its alpha, for a fade or a trail that
-    /// lies over the already-glass card (a toolbar's trail, a scroll's end fade). The card
+    /// [`Theme::color_main_glass`] at no more than a fifth of its alpha, for a fade or a trail
+    /// that lies over the already-glass card (a toolbar's trail, a scroll's end fade). The card
     /// paints the glass itself, so a fade that repeated its full alpha would stack a second
-    /// wash and band the top of every page; this keeps the edge a faint softening at most.
+    /// wash and band the top of every page; this keeps the edge barely visible at most.
     pub fn main_glass_fade(&self) -> Rgba {
-        fade(self.color_main_glass, 0.5)
+        fade(self.color_main_glass, 0.2)
     }
 
     pub fn global(cx: &App) -> &Self {
@@ -723,11 +723,11 @@ mod tests {
     }
 
     #[test]
-    fn the_main_glass_fade_is_at_most_half_the_glass() {
+    fn the_main_glass_fade_is_at_most_a_fifth_of_the_glass() {
         let theme = Theme::dark();
         let trail = theme.main_glass_fade();
         assert!(trail.a > 0.0, "a fade still softens the edge");
-        assert!(trail.a <= theme.color_main_glass.a * 0.5);
+        assert!(trail.a <= theme.color_main_glass.a * 0.2 + f32::EPSILON);
     }
 
     #[test]
