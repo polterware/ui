@@ -312,7 +312,7 @@ impl Render for ArchivedList {
         })
         .gutters(self.gutter)
         .inset_top(self.inset_top)
-        .fades(Theme::global(cx).color_surface)
+        .fades(Theme::global(cx).main_glass_fade())
         .measure_every_row()
         .freeze_once();
         div()
