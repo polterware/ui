@@ -320,7 +320,7 @@ impl Default for FadeEdges {
 /// has scrolled `offset` from its top with `left` more to go. Each end fades in as the scroll
 /// moves away from it, so an end at rest is crisp, and the ramp eases out (squared) so the
 /// row nearly vanishes before the edge reaches it.
-fn edge_alpha(
+pub(crate) fn edge_alpha(
     center: f32,
     view_top: f32,
     view_bottom: f32,

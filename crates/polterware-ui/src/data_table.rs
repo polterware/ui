@@ -62,7 +62,8 @@ use super::pointer::{track, use_pointer};
 use super::scroll::{GUTTER as SCROLLBAR, ScrollAxis, ScrollGeometry, reserved_gutter, scrollbar};
 use crate::ValueHandler;
 use crate::motion::{Curve, SpringTier, Tween};
-use crate::patterns::scroll_fade::{SCROLL_FADE, end_fade};
+use crate::patterns::scroll_fade::end_fade;
+use crate::patterns::scroll_fade::{FadeEdges, SCROLL_FADE, edge_alpha};
 pub use crate::sort::{SortDirection, next_sort};
 use crate::theme::{Ease, Theme, fade, mix};
 
@@ -1320,6 +1321,9 @@ impl RenderOnce for DataTable {
         };
         let y_handle = scroll.0.borrow().base_handle.clone();
         let scroll_y = f32::from(y_handle.offset().y);
+        let fade_offset = (-scroll_y).max(0.0);
+        let fade_viewport = f32::from(y_handle.bounds().size.height);
+        let fade_max = f32::from(y_handle.max_offset().height).max(0.0);
         // A wheel past an end leaves the offset beyond the content until the list's layout
         // clamps it; the hover rides outside the list, so it takes the clamped offset now,
         // or it jumps past the rows for a frame and comes back.
@@ -1495,15 +1499,25 @@ impl RenderOnce for DataTable {
                                 if item < spacers {
                                     return div().h(px(pitch)).into_any_element();
                                 }
-                                let item = item - spacers;
-                                if item == 0 {
-                                    return div()
+                                let row_index = item - spacers;
+                                let alpha = edge_alpha(
+                                    row_index as f32 * pitch + pitch / 2.0,
+                                    0.0,
+                                    fade_viewport,
+                                    fade_offset,
+                                    (fade_max - fade_offset).max(0.0),
+                                    FadeEdges::new(SCROLL_FADE, SCROLL_FADE),
+                                );
+                                let row = if row_index == 0 {
+                                    div()
                                         .h(px(pitch))
                                         .pt(px(SPACING))
                                         .child(render_header(window, cx))
-                                        .into_any_element();
-                                }
-                                render_item(item - 1, window, cx)
+                                        .into_any_element()
+                                } else {
+                                    render_item(row_index - 1, window, cx)
+                                };
+                                div().opacity(alpha).child(row).into_any_element()
                             })
                             .collect()
                     })
