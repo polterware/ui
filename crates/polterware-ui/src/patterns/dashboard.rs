@@ -173,15 +173,19 @@ impl RenderOnce for DashboardCard {
             .child(title)
             .children(actions);
         // `.vitals-card-body`'s `overflow: auto`.
+        let body_handle = window
+            .use_keyed_state((self.id.clone(), "body-scroll"), cx, |_, _| {
+                gpui::ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let mut body = div()
-            .id("body")
             .flex_1()
             .min_h(px(0.0))
             .min_w(px(0.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .overflow_y_scroll()
             .children(self.body);
         if self.spread {
             body = body.justify_between();
@@ -195,7 +199,15 @@ impl RenderOnce for DashboardCard {
             .px(px(CARD_PAD))
             .pb(px(CARD_PAD))
             .child(header)
-            .child(body)
+            .child(
+                crate::patterns::scroll_fade::fade_scroll(
+                    "body",
+                    &body_handle,
+                    theme.color_surface,
+                )
+                .column(|c| c.flex_1().min_h(px(0.0)).min_w(px(0.0)))
+                .child(body),
+            )
     }
 }
 

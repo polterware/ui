@@ -1083,25 +1083,35 @@ impl Render for PropertyPicker {
             rows.push(self.create_row(self.matched.len(), text, &theme, cx));
         }
         let empty = rows.is_empty();
-        let list = div()
-            .id("property-options")
-            .max_h(px(OPTIONS_MAX_H))
-            .overflow_y_scroll()
-            .p(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .children(rows)
-            .when(empty, |list| {
-                list.child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .text_size(px(12.0))
-                        .text_color(theme.color_text_muted)
-                        .child("No match."),
-                )
-            });
+        let options_handle = window
+            .use_keyed_state("property-options-scroll", cx, |_, _| {
+                gpui::ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        let list = crate::patterns::scroll_fade::fade_scroll(
+            "property-options",
+            &options_handle,
+            theme.color_surface_subtle,
+        )
+        .column(|c| {
+            c.max_h(px(OPTIONS_MAX_H))
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+        })
+        .children(rows)
+        .when(empty, |list| {
+            list.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.color_text_muted)
+                    .child("No match."),
+            )
+        });
         let body = div()
             .relative()
             .w(px(self.width))

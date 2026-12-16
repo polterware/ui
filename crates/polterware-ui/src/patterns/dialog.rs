@@ -384,6 +384,10 @@ impl RenderOnce for Dialog {
                 .shadow(shadow)
                 .child(edge(Edge::Quiet, radius, &theme)),
         );
+        let scroll_handle = window
+            .use_keyed_state("dialog-body-scroll", cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
         div()
             .occlude()
             .relative()
@@ -399,17 +403,21 @@ impl RenderOnce for Dialog {
             .child(frame)
             .when(!self.flush, |dialog| dialog.child(header))
             .child(
-                div()
-                    .id("dialog-body")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .when(!self.flush, |body| body.px(px(tw(7.0))).py(px(tw(4.0))))
-                    .flex()
-                    .flex_col()
-                    .text_size(px(13.0))
-                    .text_color(theme.color_text_secondary)
-                    .children(self.body),
+                crate::patterns::scroll_fade::fade_scroll(
+                    "dialog-body",
+                    &scroll_handle,
+                    theme.color_surface_subtle,
+                )
+                .column(|body| {
+                    body.flex_1()
+                        .min_h(px(0.0))
+                        .when(!self.flush, |body| body.px(px(tw(7.0))).py(px(tw(4.0))))
+                        .flex()
+                        .flex_col()
+                        .text_size(px(13.0))
+                        .text_color(theme.color_text_secondary)
+                })
+                .children(self.body),
             )
             .children(footer)
             .children(self.overlay)

@@ -634,7 +634,9 @@ impl RenderOnce for SettingsDialog {
                 )
         });
         let panel_handle = window
-            .use_keyed_state("settings-content-scroll", cx, |_, _| gpui::ScrollHandle::new())
+            .use_keyed_state("settings-content-scroll", cx, |_, _| {
+                gpui::ScrollHandle::new()
+            })
             .read(cx)
             .clone();
         let panel = div()
@@ -651,44 +653,47 @@ impl RenderOnce for SettingsDialog {
                     &panel_handle,
                     theme.color_surface,
                 )
-                    .column(|c| c.debug_selector(|| "settings-content".to_string()).size_full())
-                    .child(
-                        div()
-                            .w_full()
-                            .pt(px(24.0))
-                            .px(px(32.0))
-                            .pb(px(32.0))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .mb(px(tw(6.0)))
-                                    .pr(px(40.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .line_height(px(24.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.color_text_primary)
-                                            .child(heading.unwrap_or_default()),
-                                    )
-                                    .children(self.actions.filter(|_| !searching)),
-                            )
-                            .children(results)
-                            .when(!searching, |content| {
-                                content.child(
+                .column(|c| {
+                    c.debug_selector(|| "settings-content".to_string())
+                        .size_full()
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .pt(px(24.0))
+                        .px(px(32.0))
+                        .pb(px(32.0))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .mb(px(tw(6.0)))
+                                .pr(px(40.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(tw(6.0)))
-                                        .children(self.content),
+                                        .text_size(px(16.0))
+                                        .line_height(px(24.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.color_text_primary)
+                                        .child(heading.unwrap_or_default()),
                                 )
-                            }),
-                    ),
+                                .children(self.actions.filter(|_| !searching)),
+                        )
+                        .children(results)
+                        .when(!searching, |content| {
+                            content.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(tw(6.0)))
+                                    .children(self.content),
+                            )
+                        }),
+                ),
             )
             .when(scrolled > 0.5, |panel| {
                 panel.child(
