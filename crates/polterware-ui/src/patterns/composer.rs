@@ -184,7 +184,7 @@ impl RenderOnce for ComposerCard {
         let heading = self.heading;
         let radius = theme.radius_dialog;
         let mut shadow = float_drop(&theme);
-        shadow.push(drop(20.0, 56.0, theme.color_shadow_float));
+        shadow.push(drop(12.0, 32.0, theme.color_shadow_float));
         // The body's inset: `18px 24px 8px` under the flush chrome, `px-7 py-4` under a
         // heading.
         // The rem measures, at 16px unless the card is root-scaled.

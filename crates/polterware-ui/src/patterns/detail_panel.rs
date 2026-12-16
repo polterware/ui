@@ -612,7 +612,7 @@ impl RenderOnce for DetailPanel {
         };
         let mut frame = floating_panel(frame, theme.radius_surface, &theme);
         let mut shadows = crate::material::float_drop(&theme);
-        shadows.push(drop(20.0, 56.0, theme.color_shadow_float));
+        shadows.push(drop(12.0, 32.0, theme.color_shadow_float));
         frame = frame.shadow(shadows);
         // The room the frame may take: from under the toolbar to the page's bottom inset.
         let room = div()

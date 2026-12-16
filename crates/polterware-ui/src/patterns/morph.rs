@@ -437,7 +437,7 @@ impl RenderOnce for Morph {
                 .when(!down, |content| content.child(div().flex_none().h(px(fh))))
                 .child(measure);
             let mut shadows = float_drop(&theme);
-            shadows.push(drop(20.0, 56.0, theme.color_shadow_float));
+            shadows.push(drop(12.0, 32.0, theme.color_shadow_float));
             let panel = div()
                 .id((self.id.clone(), "panel"))
                 .debug_selector({

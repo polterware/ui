@@ -447,7 +447,7 @@ impl DatePicker {
             .opacity(t)
             .child(body);
         let mut shadows = material::float_drop(&theme);
-        shadows.push(material::drop(20.0, 56.0, theme.color_shadow_float));
+        shadows.push(material::drop(12.0, 32.0, theme.color_shadow_float));
         let panel = material::floating_panel(panel, theme.radius_surface, &theme).shadow(shadows);
         Some(crate::patterns::window_anchor(
             bounds,

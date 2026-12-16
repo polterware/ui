@@ -399,7 +399,7 @@ impl RenderOnce for SettingsDialog {
         let nav_width = if width < 720.0 { NAV_NARROW } else { NAV_WIDTH };
         let radius = theme.radius_dialog;
         let mut shadow = float_drop(&theme);
-        shadow.push(drop(20.0, 56.0, theme.color_shadow_float));
+        shadow.push(drop(12.0, 32.0, theme.color_shadow_float));
 
         // The panel scrolls back to its top when another section opens.
         let scroll = use_scroll("settings-content", window, cx);
