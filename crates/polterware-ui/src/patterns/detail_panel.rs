@@ -597,7 +597,8 @@ impl RenderOnce for DetailPanel {
                 .id((self.id.clone(), "embedded"))
                 .size_full()
                 .overflow_y_scroll()
-                .child(frame.bg(gpui::transparent_black()));
+                .child(frame.bg(gpui::transparent_black()))
+                .into_any_element();
         }
         let frame = match self.on_outside {
             Some(on_outside) => {
@@ -717,7 +718,7 @@ impl RenderOnce for DetailPanel {
             .size_0();
             panel = panel.child(handle).child(tracker);
         }
-        room.child(panel)
+        room.child(panel).into_any_element()
     }
 }
 
