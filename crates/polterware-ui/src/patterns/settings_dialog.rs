@@ -445,6 +445,8 @@ impl RenderOnce for SettingsDialog {
             .p(px(INSET))
             .flex()
             .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&nav_handle)
             .gap(px(4.0));
         let searching = self
             .search
@@ -739,13 +741,16 @@ impl RenderOnce for SettingsDialog {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(frame)
             .child(
-                crate::patterns::scroll_fade::fade_scroll(
-                    "settings-nav",
-                    &nav_handle,
-                    theme.color_surface,
-                )
-                .column(|c| c.w(px(nav_width)).flex_none().h_full())
-                .child(nav),
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(nav_width))
+                    .h_full()
+                    .child(nav)
+                    .child(crate::patterns::scroll_fade::edge_bands(
+                        &nav_handle,
+                        theme.color_surface,
+                    )),
             )
             .child(panel)
             .children(self.overlay)
