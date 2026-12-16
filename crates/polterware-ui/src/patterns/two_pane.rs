@@ -233,7 +233,7 @@ impl RenderOnce for DetailPane {
                     .child(section),
             );
         }
-        let body = div().flex_1().min_h(px(0.0)).overflow_y_scroll().child(scroll_area(
+        let body = div().flex_1().min_h(px(0.0)).child(scroll_area(
             ElementId::Name(format!("{selector}-body").into()),
             content,
             window,
