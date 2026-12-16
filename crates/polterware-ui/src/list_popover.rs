@@ -416,7 +416,7 @@ impl Render for ListPopover {
         }
         let mut surface = floating_panel(surface, theme.radius_surface, &theme);
         let mut shadows = float_drop(&theme);
-        shadows.push(drop(20.0, 56.0, theme.color_shadow_float));
+        shadows.push(drop(12.0, 32.0, theme.color_shadow_float));
         surface = surface.shadow(shadows);
 
         let panel = div()

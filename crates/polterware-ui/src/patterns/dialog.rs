@@ -294,7 +294,7 @@ impl RenderOnce for Dialog {
         let max_h = self.size.max_height(viewport_h).max(200.0);
         let radius = theme.radius_dialog;
         let mut shadow = float_drop(&theme);
-        shadow.push(drop(20.0, 56.0, theme.color_shadow_float));
+        shadow.push(drop(12.0, 32.0, theme.color_shadow_float));
         let t = self.presence.clamp(0.0, 1.0);
         let (opacity, scale, lift) = match self.pose {
             Some(pose) => (pose.opacity, pose.scale, 0.0),

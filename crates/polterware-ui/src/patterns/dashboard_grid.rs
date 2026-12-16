@@ -1497,7 +1497,7 @@ fn lift_shadow(share: f32, theme: &Theme) -> Vec<BoxShadow> {
     let mut ring = theme.color_shadow_subtle;
     ring.a *= share;
     vec![
-        drop(20.0, 56.0, float),
+        drop(12.0, 32.0, float),
         BoxShadow {
             color: ring.into(),
             offset: point(px(0.0), px(0.0)),

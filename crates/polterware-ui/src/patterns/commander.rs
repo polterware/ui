@@ -1336,7 +1336,7 @@ fn palette_frame(
     let t = presence.clamp(0.0, 1.0);
     let radius = theme.radius_dialog;
     let mut shadow = float_drop(theme);
-    shadow.push(drop(20.0, 56.0, theme.color_shadow_float));
+    shadow.push(drop(12.0, 32.0, theme.color_shadow_float));
     let surface = theme.color_surface_subtle;
     let mut clear = surface;
     clear.a = 0.0;
