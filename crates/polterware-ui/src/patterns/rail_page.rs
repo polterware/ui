@@ -23,8 +23,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, IntoElement, Render, SharedString, Window, canvas,
-    div, prelude::*, px,
+    AnyElement, App, Context, Div, ElementId, FontWeight, IntoElement, Render, ScrollHandle,
+    SharedString, Window, canvas, div, prelude::*, px,
 };
 
 use crate::icon_tile::{IconTile, TileTone};
@@ -238,7 +238,7 @@ pub fn rail_page_body(
     presence: &RailPresence,
     page: &PageWidth,
     window: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> (Div, Option<Div>) {
     rail_page_body_under(column, rail, presence, page, 0.0, window, cx)
 }
@@ -253,7 +253,7 @@ pub fn rail_page_body_under(
     page: &PageWidth,
     header: f32,
     window: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> (Div, Option<Div>) {
     body_under(column, rail, presence, page, header, false, window, cx)
 }
@@ -269,7 +269,7 @@ pub fn rail_page_body_flush(
     page: &PageWidth,
     header: f32,
     window: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> (Div, Option<Div>) {
     body_under(column, rail, presence, page, header, true, window, cx)
 }
@@ -303,9 +303,17 @@ fn body_under(
     header: f32,
     flush: bool,
     window: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> (Div, Option<Div>) {
-    let theme = Theme::global(cx);
+    let theme = *Theme::global(cx);
+    let rail_handle = window
+        .use_keyed_state(
+            ElementId::Name("rail-page-rail-scroll".into()),
+            cx,
+            |_, _| ScrollHandle::new(),
+        )
+        .read(cx)
+        .clone();
     if presence.is_animating() {
         window.request_animation_frame();
     }
@@ -358,17 +366,17 @@ fn body_under(
             .opacity(opacity)
             .rounded(px(theme.radius_card))
             .bg(theme.color_surface_subtle)
-            .shadow(float_drop(theme))
+            .shadow(float_drop(&theme))
             .child(
-                div()
-                    .id("rail-page-rail")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .py(px(16.0))
-                    .px(px(8.0))
-                    .child(div().w_full().flex().flex_col().child(rail)),
+                crate::patterns::scroll_fade::fade_scroll(
+                    "rail-page-rail",
+                    &rail_handle,
+                    theme.color_surface_subtle.into(),
+                )
+                .column(|c| c.py(px(16.0)).px(px(8.0)))
+                .child(div().w_full().flex().flex_col().child(rail)),
             )
-            .child(edge(Edge::Quiet, theme.radius_card, theme));
+            .child(edge(Edge::Quiet, theme.radius_card, &theme));
         return (row, Some(drawer));
     }
     // Beside the text the width closes with the gap before it; past full size it holds.
@@ -403,24 +411,22 @@ fn body_under(
             drop(1.0, 2.0, theme.color_shadow),
         ])
         .child(
-            div()
-                .id("rail-page-rail")
-                .size_full()
-                .overflow_x_hidden()
-                .overflow_y_scroll()
-                .pt(px(16.0))
-                .px(px(8.0))
-                .pb(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(RAIL_INNER))
-                        .flex()
-                        .flex_col()
-                        .child(rail),
-                ),
+            crate::patterns::scroll_fade::fade_scroll(
+                "rail-page-rail",
+                &rail_handle,
+                theme.color_surface_subtle.into(),
+            )
+            .column(|c| c.pt(px(16.0)).px(px(8.0)).pb(px(8.0)))
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(RAIL_INNER))
+                    .flex()
+                    .flex_col()
+                    .child(rail),
+            ),
         )
-        .child(edge(Edge::Quiet, theme.radius_card, theme));
+        .child(edge(Edge::Quiet, theme.radius_card, &theme));
     (row.child(card), None)
 }
 

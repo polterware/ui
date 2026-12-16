@@ -10,8 +10,8 @@
 //! [`SettingsPage::on_select`].
 
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Window, div,
-    point, prelude::*, px,
+    AnyElement, App, ElementId, FontWeight, IntoElement, ParentElement, RenderOnce, ScrollHandle,
+    SharedString, Window, div, point, prelude::*, px,
 };
 
 use crate::Handler;
@@ -131,7 +131,7 @@ impl SettingsPage {
     }
 
     /// The sidebar's column: [`Theme::sidebar_width`], on the window's glass.
-    fn sidebar(&mut self, cx: &mut App) -> AnyElement {
+    fn sidebar(&mut self, window: &mut Window, cx: &mut App) -> AnyElement {
         let theme = *Theme::global(cx);
         let query = self
             .search
@@ -296,6 +296,14 @@ impl SettingsPage {
                 ));
             }
         }
+        let sidebar_handle = window
+            .use_keyed_state(
+                ElementId::Name("settings-sidebar-scroll".into()),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
         div()
             .id("settings-sidebar")
             .debug_selector(|| "settings-sidebar".to_string())
@@ -307,18 +315,22 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .id("settings-sidebar-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .pt(px(theme.titlebar_height + 6.5 + 4.0))
-                    .px(px(theme.space_2))
-                    .pb(px(theme.space_1))
-                    .flex()
-                    .flex_col()
-                    .gap(px(GROUP_GAP))
-                    .child(column),
+                crate::patterns::scroll_fade::fade_scroll(
+                    "settings-sidebar-scroll",
+                    &sidebar_handle,
+                    theme.main_glass_fade(),
+                )
+                .column(|c| {
+                    c.flex_1()
+                        .min_h(px(0.0))
+                        .pt(px(theme.titlebar_height + 6.5 + 4.0))
+                        .px(px(theme.space_2))
+                        .pb(px(theme.space_1))
+                        .flex()
+                        .flex_col()
+                        .gap(px(GROUP_GAP))
+                })
+                .child(column),
             )
             .into_any_element()
     }
@@ -408,18 +420,21 @@ impl SettingsPage {
             .relative()
             .size_full()
             .child(
-                div()
-                    .id(scroll_id)
-                    .debug_selector(|| "settings-content".to_string())
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&handle)
-                    .child(
-                        div()
-                            .w_full()
-                            .pr(px(crate::scroll::reserved_gutter()))
-                            .child(body),
-                    ),
+                crate::patterns::scroll_fade::fade_scroll(
+                    scroll_id,
+                    &handle,
+                    theme.main_glass_fade(),
+                )
+                .column(|c| {
+                    c.debug_selector(|| "settings-content".to_string())
+                        .size_full()
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .pr(px(crate::scroll::reserved_gutter()))
+                        .child(body),
+                ),
             )
             .children(bar.map(|bar| {
                 div()
@@ -453,7 +468,7 @@ impl RenderOnce for SettingsPage {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *Theme::global(cx);
         let overlay = self.overlay.drain(..).collect::<Vec<_>>();
-        let sidebar = self.sidebar(cx);
+        let sidebar = self.sidebar(window, cx);
         let panel = self.panel(window, cx);
         div()
             .relative()
