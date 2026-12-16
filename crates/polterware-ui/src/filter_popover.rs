@@ -1302,6 +1302,14 @@ impl FilterPopover {
             search_rows(&specs, &query)
         };
         let searching = !query.trim().is_empty();
+        let root_scroll = window
+            .use_keyed_state(
+                gpui::ElementId::Name(format!("{}-root-list-scroll", self.id).into()),
+                cx,
+                |_, _| gpui::ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
         let selected_row = rows.iter().enumerate().find_map(|(index, row)| match row {
             SearchRow::Field(field) if Some(*field) == open_field => Some(index),
             SearchRow::Value(..) if index == 0 => Some(index),
@@ -1507,27 +1515,29 @@ impl FilterPopover {
                     &theme,
                 ))
                 .child(
-                    div()
-                        .id(SharedString::from(format!("{}-root-list", self.id)))
-                        .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .child(body)
-                        .when(!searching, |body| {
-                            body.children(self.display.as_ref().map(|display| {
-                                div()
-                                    .border_t_1()
-                                    .border_color(theme.color_border_subtle)
-                                    .child(
-                                        div()
-                                            .px(px(14.0))
-                                            .pt(px(10.0))
-                                            .text_size(px(11.0))
-                                            .text_color(theme.color_text_muted)
-                                            .child("Display"),
-                                    )
-                                    .child(display.clone())
-                            }))
-                        }),
+                    crate::patterns::scroll_fade::fade_scroll(
+                        SharedString::from(format!("{}-root-list", self.id)),
+                        &root_scroll,
+                        theme.color_surface_subtle,
+                    )
+                    .column(|c| c.min_h(px(0.0)))
+                    .child(body)
+                    .when(!searching, |body| {
+                        body.children(self.display.as_ref().map(|display| {
+                            div()
+                                .border_t_1()
+                                .border_color(theme.color_border_subtle)
+                                .child(
+                                    div()
+                                        .px(px(14.0))
+                                        .pt(px(10.0))
+                                        .text_size(px(11.0))
+                                        .text_color(theme.color_text_muted)
+                                        .child("Display"),
+                                )
+                                .child(display.clone())
+                        }))
+                    }),
                 )
                 .child(probe(&geometry, |geometry, bounds| {
                     geometry.root = Some(bounds)
@@ -1700,6 +1710,14 @@ impl FilterPopover {
             }
         }
         let viewport = f32::from(window.viewport_size().height);
+        let list_scroll = window
+            .use_keyed_state(
+                gpui::ElementId::Name(format!("{}-{surface:?}-list-scroll", self.id).into()),
+                cx,
+                |_, _| gpui::ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
         div()
             .relative()
             .w(px(PANEL_W))
@@ -1712,11 +1730,13 @@ impl FilterPopover {
                 panel.child(search_header(search, None, &theme))
             })
             .child(
-                div()
-                    .id(SharedString::from(format!("{}-{surface:?}-list", self.id)))
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .child(list),
+                crate::patterns::scroll_fade::fade_scroll(
+                    SharedString::from(format!("{}-{surface:?}-list", self.id)),
+                    &list_scroll,
+                    theme.color_surface_subtle,
+                )
+                .column(|c| c.min_h(px(0.0)))
+                .child(list),
             )
     }
 
