@@ -28,14 +28,13 @@ use crate::theme::Theme;
 ///
 /// GPUI clips to rectangles, so the page keeps its corners clear itself.
 pub fn main_surface(page: impl IntoElement, theme: &Theme) -> Div {
-    glass_panel(page, theme.radius_surface, theme)
+    glass_panel(page, theme.radius_surface, theme).size_full()
 }
 
 /// A translucent panel with the same quiet rim as the main surface.
 pub fn glass_panel(content: impl IntoElement, radius: f32, theme: &Theme) -> Div {
     div()
         .relative()
-        .size_full()
         .rounded(px(radius))
         .bg(theme.color_main_glass)
         .child(
