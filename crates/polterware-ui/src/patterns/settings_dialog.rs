@@ -642,53 +642,54 @@ impl RenderOnce for SettingsDialog {
             .bg(theme.color_surface)
             .overflow_hidden()
             .child(
-                crate::patterns::scroll_fade::fade_scroll(
-                    "settings-content",
-                    &handle,
-                    theme.color_surface,
-                )
-                .column(|c| {
-                    c.debug_selector(|| "settings-content".to_string())
-                        .size_full()
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .pt(px(24.0))
-                        .px(px(32.0))
-                        .pb(px(32.0))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .mb(px(tw(6.0)))
-                                .pr(px(40.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .text_size(px(16.0))
-                                        .line_height(px(24.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.color_text_primary)
-                                        .child(heading.unwrap_or_default()),
-                                )
-                                .children(self.actions.filter(|_| !searching)),
-                        )
-                        .children(results)
-                        .when(!searching, |content| {
-                            content.child(
+                div()
+                    .id("settings-content")
+                    .debug_selector(|| "settings-content".to_string())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(
+                        div()
+                            .w_full()
+                            .pt(px(24.0))
+                            .px(px(32.0))
+                            .pb(px(32.0))
+                            .flex()
+                            .flex_col()
+                            .child(
                                 div()
+                                    .mb(px(tw(6.0)))
+                                    .pr(px(40.0))
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(tw(6.0)))
-                                    .children(self.content),
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .line_height(px(24.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.color_text_primary)
+                                            .child(heading.unwrap_or_default()),
+                                    )
+                                    .children(self.actions.filter(|_| !searching)),
                             )
-                        }),
-                ),
+                            .children(results)
+                            .when(!searching, |content| {
+                                content.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(tw(6.0)))
+                                        .children(self.content),
+                                )
+                            }),
+                    ),
             )
+            .child(crate::patterns::scroll_fade::edge_bands(
+                &handle,
+                theme.color_surface,
+            ))
             .when(scrolled > 0.5, |panel| {
                 panel.child(
                     div()

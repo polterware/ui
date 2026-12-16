@@ -188,6 +188,32 @@ fn scrolled(handle: &ScrollHandle) -> (f32, f32) {
     (offset, max)
 }
 
+/// Draws the end bands over an independently managed scroll view without replacing its layout.
+pub fn edge_bands(handle: &ScrollHandle, color: Rgba) -> impl IntoElement {
+    let (offset, max) = scrolled(handle);
+    let top = offset.clamp(0.0, SCROLL_FADE);
+    let bottom = (max - offset).clamp(0.0, SCROLL_FADE);
+    div()
+        .absolute()
+        .inset_0()
+        .children((top > 0.5).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .child(end_fade(color, top, true))
+        }))
+        .children((bottom > 0.5).then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .child(end_fade(color, bottom, false))
+        }))
+}
+
 impl RenderOnce for FadeScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (offset, max) = scrolled(&self.handle);
