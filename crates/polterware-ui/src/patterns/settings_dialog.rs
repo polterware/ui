@@ -633,12 +633,6 @@ impl RenderOnce for SettingsDialog {
                         .on_click_rc(handler),
                 )
         });
-        let panel_handle = window
-            .use_keyed_state("settings-content-scroll", cx, |_, _| {
-                gpui::ScrollHandle::new()
-            })
-            .read(cx)
-            .clone();
         let panel = div()
             .relative()
             .flex_1()
@@ -650,7 +644,7 @@ impl RenderOnce for SettingsDialog {
             .child(
                 crate::patterns::scroll_fade::fade_scroll(
                     "settings-content",
-                    &panel_handle,
+                    &handle,
                     theme.color_surface,
                 )
                 .column(|c| {
