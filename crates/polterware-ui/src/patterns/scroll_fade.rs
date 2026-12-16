@@ -266,6 +266,7 @@ impl RenderOnce for FadeScroll {
                 }
             })
             .min_h(px(0.0))
+            .when(!self.fit, |area| area.h_full())
             .w_full()
             .child(column)
             .when(self.bands && top > 0.5, |area| area.child(edge(top, true)))
