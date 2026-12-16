@@ -433,12 +433,15 @@ impl RenderOnce for SettingsDialog {
             )
         });
 
+        let nav_handle = window
+            .use_keyed_state("settings-nav-scroll", cx, |_, _| gpui::ScrollHandle::new())
+            .read(cx)
+            .clone();
         let mut nav = div()
             .id("settings-nav")
             .w(px(nav_width))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
             .p(px(INSET))
             .flex()
             .flex_col()
@@ -630,6 +633,12 @@ impl RenderOnce for SettingsDialog {
                         .on_click_rc(handler),
                 )
         });
+        let panel_handle = window
+            .use_keyed_state("settings-content-scroll", cx, |_, _| {
+                gpui::ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let panel = div()
             .relative()
             .flex_1()
@@ -639,50 +648,52 @@ impl RenderOnce for SettingsDialog {
             .bg(theme.color_surface)
             .overflow_hidden()
             .child(
-                div()
-                    .id("settings-content")
-                    // Tests scroll the section over it (a no-op outside gpui's test support).
-                    .debug_selector(|| "settings-content".to_string())
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&handle)
-                    .child(
-                        div()
-                            .w_full()
-                            .pt(px(24.0))
-                            .px(px(32.0))
-                            .pb(px(32.0))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .mb(px(tw(6.0)))
-                                    .pr(px(40.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .line_height(px(24.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.color_text_primary)
-                                            .child(heading.unwrap_or_default()),
-                                    )
-                                    .children(self.actions.filter(|_| !searching)),
-                            )
-                            .children(results)
-                            .when(!searching, |content| {
-                                content.child(
+                crate::patterns::scroll_fade::fade_scroll(
+                    "settings-content",
+                    &panel_handle,
+                    theme.color_surface,
+                )
+                .column(|c| {
+                    c.debug_selector(|| "settings-content".to_string())
+                        .size_full()
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .pt(px(24.0))
+                        .px(px(32.0))
+                        .pb(px(32.0))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .mb(px(tw(6.0)))
+                                .pr(px(40.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(tw(6.0)))
-                                        .children(self.content),
+                                        .text_size(px(16.0))
+                                        .line_height(px(24.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.color_text_primary)
+                                        .child(heading.unwrap_or_default()),
                                 )
-                            }),
-                    ),
+                                .children(self.actions.filter(|_| !searching)),
+                        )
+                        .children(results)
+                        .when(!searching, |content| {
+                            content.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(tw(6.0)))
+                                    .children(self.content),
+                            )
+                        }),
+                ),
             )
             .when(scrolled > 0.5, |panel| {
                 panel.child(
@@ -732,7 +743,15 @@ impl RenderOnce for SettingsDialog {
             .font_family(theme.font_sans)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(frame)
-            .child(nav)
+            .child(
+                crate::patterns::scroll_fade::fade_scroll(
+                    "settings-nav",
+                    &nav_handle,
+                    theme.color_surface,
+                )
+                .column(|c| c.w(px(nav_width)).flex_none().h_full())
+                .child(nav),
+            )
             .child(panel)
             .children(self.overlay)
     }

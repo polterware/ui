@@ -151,7 +151,7 @@ pub use radio_group::{RadioOption, radio_group, radio_mark};
 pub use scroll::{
     GUTTER as SCROLLBAR_GUTTER, ListScroll, ScrollAxis, ScrollGeometry, ScrollSource, ScrollState,
     ScrollbarState, page_content, page_fill, page_fill_bar, page_inner_height, page_under,
-    page_under_inset, scroll_area, scroll_area_under, scrollbar, use_scroll,
+    page_under_inset, scroll_area, scroll_area_rows, scroll_area_under, scrollbar, use_scroll,
 };
 pub use segment_display::{GlyphKind, segment_display, segment_glyph};
 pub use segmented::{SegmentedControl, SegmentedSize};

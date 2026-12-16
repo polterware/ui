@@ -231,13 +231,31 @@ impl RenderOnce for FadeScroll {
                 })
                 .child(fade)
         };
+        let content = if self.bands {
+            self.content
+        } else {
+            self.content
+                .into_iter()
+                .enumerate()
+                .map(|(index, child)| {
+                    fade_item(
+                        format!("{}-row-{index}", self.id),
+                        &self.handle,
+                        FadeEdges::new(SCROLL_FADE, SCROLL_FADE),
+                        child,
+                        window,
+                        cx,
+                    )
+                })
+                .collect()
+        };
         let column = self
             .style
             .id(ElementId::Name(self.id.clone()))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.handle)
-            .children(self.content);
+            .children(content);
         div()
             .relative()
             .map(|area| {
@@ -302,7 +320,7 @@ impl Default for FadeEdges {
 /// has scrolled `offset` from its top with `left` more to go. Each end fades in as the scroll
 /// moves away from it, so an end at rest is crisp, and the ramp eases out (squared) so the
 /// row nearly vanishes before the edge reaches it.
-fn edge_alpha(
+pub(crate) fn edge_alpha(
     center: f32,
     view_top: f32,
     view_bottom: f32,
