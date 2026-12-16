@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, DispatchPhase, ElementId, Entity, IntoElement, ListState,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Rgba, ScrollHandle, Window, canvas, div, point,
-    prelude::*, px,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Rgba, ScrollHandle, SharedString, Window, canvas,
+    div, point, prelude::*, px,
 };
 
 use crate::patterns::scroll_fade::{SCROLL_FADE, end_fade};
@@ -350,6 +350,37 @@ pub fn scroll_area(
     cx: &mut App,
 ) -> AnyElement {
     scroll_area_below(id, content, 0.0, None, false, window, cx)
+}
+
+/// A vertical scroll over rows that fade individually at the ends while more content remains.
+pub fn scroll_area_rows(
+    id: impl Into<ElementId>,
+    rows: Vec<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = id.into();
+    let handle = use_scroll(id.clone(), window, cx).read(cx).handle().clone();
+    let fade_id: SharedString = format!("{id:?}").into();
+    div()
+        .size_full()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(
+            crate::patterns::scroll_fade::fade_scroll(
+                fade_id,
+                &handle,
+                Rgba {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                },
+            )
+            .bands(false)
+            .children(rows),
+        )
+        .into_any_element()
 }
 
 /// `markdown-editor.tsx`'s frozen ancestor scroll: preserve its offset and gutter while
