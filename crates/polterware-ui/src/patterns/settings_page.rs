@@ -420,22 +420,23 @@ impl SettingsPage {
             .relative()
             .size_full()
             .child(
-                crate::patterns::scroll_fade::fade_scroll(
-                    scroll_id,
-                    &handle,
-                    theme.main_glass_fade(),
-                )
-                .column(|c| {
-                    c.debug_selector(|| "settings-content".to_string())
-                        .size_full()
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .pr(px(crate::scroll::reserved_gutter()))
-                        .child(body),
-                ),
+                div()
+                    .id(scroll_id)
+                    .debug_selector(|| "settings-content".to_string())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(
+                        div()
+                            .w_full()
+                            .pr(px(crate::scroll::reserved_gutter()))
+                            .child(body),
+                    ),
             )
+            .child(crate::patterns::scroll_fade::edge_bands(
+                &handle,
+                theme.main_glass_fade(),
+            ))
             .children(bar.map(|bar| {
                 div()
                     .absolute()
