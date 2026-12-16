@@ -28,19 +28,24 @@ use crate::theme::Theme;
 ///
 /// GPUI clips to rectangles, so the page keeps its corners clear itself.
 pub fn main_surface(page: impl IntoElement, theme: &Theme) -> Div {
+    glass_panel(page, theme.radius_surface, theme)
+}
+
+/// A translucent panel with the same quiet rim as the main surface.
+pub fn glass_panel(content: impl IntoElement, radius: f32, theme: &Theme) -> Div {
     div()
         .relative()
         .size_full()
-        .rounded(px(theme.radius_surface))
+        .rounded(px(radius))
         .bg(theme.color_main_glass)
         .child(
             div()
                 .size_full()
-                .rounded(px(theme.radius_surface))
+                .rounded(px(radius))
                 .overflow_hidden()
-                .child(page),
+                .child(content),
         )
-        .child(edge(Edge::Quiet, theme.radius_surface, theme))
+        .child(edge(Edge::Quiet, radius, theme))
 }
 
 /// Where modals draw among the deferred layers: over menus, popovers, and hover cards.
