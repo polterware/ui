@@ -142,7 +142,7 @@ pub use settings_group::{SettingsGroup, settings_group, settings_group_gap};
 pub use settings_page::{SettingsPage, settings_page};
 pub use settings_row::{SettingsRow, settings_row};
 pub use settings_section::{SETTINGS_SECTION_GAP, SettingsSection, settings_section};
-pub use shell::{AnchorSlot, main_surface, modal_layer, window_anchor, window_layer};
+pub use shell::{AnchorSlot, glass_panel, main_surface, modal_layer, window_anchor, window_layer};
 pub use side_card::SideCard;
 pub use sidebar_item::{SidebarItem, SidebarSectionLabel};
 #[cfg(feature = "bots")]
