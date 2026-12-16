@@ -324,6 +324,7 @@ fn dragged_detail_width(drag: DetailDrag, x: f32, viewport_width: f32) -> f32 {
 
 #[derive(IntoElement)]
 pub struct DetailPanel {
+    embedded: bool,
     id: ElementId,
     title: SharedString,
     title_label: SharedString,
@@ -342,6 +343,7 @@ pub struct DetailPanel {
 impl DetailPanel {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
+            embedded: false,
             id: id.into(),
             title: title.into(),
             title_label: "Summary".into(),
@@ -356,6 +358,11 @@ impl DetailPanel {
             top: 0.0,
             width: None,
         }
+    }
+
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
     }
 
     /// The heading of the title's section (default: Summary, with the file icon).
@@ -427,11 +434,15 @@ impl RenderOnce for DetailPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *Theme::global(cx);
         let viewport_width = f32::from(window.viewport_size().width);
-        let panel_width = self.width.as_ref().map_or(DETAIL_PANEL_WIDTH, |width| {
-            let clamped = clamp_detail_width(width.get(), viewport_width);
-            width.set(clamped);
-            clamped
-        });
+        let panel_width = if self.embedded {
+            (viewport_width * 0.55).max(360.0)
+        } else {
+            self.width.as_ref().map_or(DETAIL_PANEL_WIDTH, |width| {
+                let clamped = clamp_detail_width(width.get(), viewport_width);
+                width.set(clamped);
+                clamped
+            })
+        };
         // The title is the body's first section: its heading (the leading mark, or the
         // title's icon tile, the label, and the chips) level with Close, and its text cut to
         // three lines while it runs longer, with Show more under it.
@@ -581,6 +592,13 @@ impl RenderOnce for DetailPanel {
             .children(
                 close.map(|close| div().absolute().top(px(12.0)).right(px(12.0)).child(close)),
             );
+        if self.embedded {
+            return div()
+                .id((self.id.clone(), "embedded"))
+                .size_full()
+                .overflow_y_scroll()
+                .child(frame.bg(gpui::transparent_black()));
+        }
         let frame = match self.on_outside {
             Some(on_outside) => {
                 // Only a click counts: a press outside released within 3px of where it began.
