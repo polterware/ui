@@ -231,13 +231,31 @@ impl RenderOnce for FadeScroll {
                 })
                 .child(fade)
         };
+        let content = if self.bands {
+            self.content
+        } else {
+            self.content
+                .into_iter()
+                .enumerate()
+                .map(|(index, child)| {
+                    fade_item(
+                        format!("{}-row-{index}", self.id),
+                        &self.handle,
+                        FadeEdges::new(SCROLL_FADE, SCROLL_FADE),
+                        child,
+                        window,
+                        cx,
+                    )
+                })
+                .collect()
+        };
         let column = self
             .style
             .id(ElementId::Name(self.id.clone()))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.handle)
-            .children(self.content);
+            .children(content);
         div()
             .relative()
             .map(|area| {
