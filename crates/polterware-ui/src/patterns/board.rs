@@ -93,6 +93,7 @@ pub struct BoardCard {
     title: SharedString,
     caption: SharedString,
     footer: Option<AnyElement>,
+    corner: Option<AnyElement>,
     on_activate: Option<Handler>,
     order: usize,
 }
@@ -109,6 +110,7 @@ impl BoardCard {
             title: title.into(),
             caption: caption.into(),
             footer: None,
+            corner: None,
             on_activate: None,
             order,
         }
@@ -117,6 +119,13 @@ impl BoardCard {
     /// The row that closes the card, outside the head a drag starts from.
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// An element at the card's top-right corner. The element must stop click propagation
+    /// itself so that clicking it does not activate the card.
+    pub fn corner(mut self, element: impl IntoElement) -> Self {
+        self.corner = Some(element.into_any_element());
         self
     }
 
@@ -821,6 +830,19 @@ fn card_element(
     let press_state = state.clone();
     let press_key = card.key.clone();
     let release_state = state.clone();
+    let has_corner = card.corner.is_some();
+    let mut title = div()
+        .max_w_full()
+        .text_size(px(13.0 * scale))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.color_text_secondary)
+        .group_hover(group.clone(), |title| {
+            title.text_color(theme.color_text_primary)
+        })
+        .child(card.title.clone());
+    if has_corner {
+        title = title.pr(px(32.0));
+    }
     let mut head = div()
         .id(ElementId::Name(
             format!("board-card-head-{}", card.key).into(),
@@ -843,17 +865,7 @@ fn card_element(
                 release_state.update(cx, |state, cx| state.release(window, cx));
             }
         })
-        .child(
-            div()
-                .max_w_full()
-                .text_size(px(13.0 * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.color_text_secondary)
-                .group_hover(group.clone(), |title| {
-                    title.text_color(theme.color_text_primary)
-                })
-                .child(card.title.clone()),
-        )
+        .child(title)
         .child(
             div()
                 .max_w_full()
@@ -883,6 +895,10 @@ fn card_element(
         .bg(theme.color_surface_subtle)
         .shadow(shadow)
         .child(head)
+        .children(
+            card.corner
+                .map(|corner| div().absolute().top(px(8.0)).right(px(8.0)).child(corner)),
+        )
         .children(card.footer)
         .child(edge(Edge::Strong, theme.radius_card * scale, theme));
     let surface = if let Some(slot) = slot.filter(|_| lifted.is_some()) {
