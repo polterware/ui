@@ -21,7 +21,6 @@ use gpui::{
 use polterware_ui::IconAssets;
 use polterware_ui::theme::{Theme, white};
 
-mod hot;
 mod pages;
 
 /// One gallery example: its page slug, its title, its box height, and its content.
@@ -77,7 +76,8 @@ fn examples(only: &Option<Vec<String>>) -> Vec<Example> {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        hot::call(|| self.draw(window, cx))
+        // No wrapper here: gpui's own render funnel carries the jump table.
+        self.draw(window, cx)
     }
 }
 
@@ -85,7 +85,7 @@ impl Gallery {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The list holds function pointers taken at startup; under hot reload it is rebuilt
         // here so each example's render is the patched one.
-        if cfg!(feature = "hot-reload") && self.current.is_none() {
+        if gpui::hot::is_enabled() && self.current.is_none() {
             self.examples = examples(&self.only);
         }
         let theme = *Theme::global(cx);
@@ -146,7 +146,6 @@ fn main() {
             // Dispatch's 13px root, so the controls draw as they do in the apps.
             polterware_ui::theme::set_root_rem(13.0);
             polterware_ui::init(cx);
-            hot::init(cx);
             let examples = examples(&only);
             let capturing = shots.is_some();
             let window_size = if capturing {
