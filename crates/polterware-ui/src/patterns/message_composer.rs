@@ -33,7 +33,7 @@ use super::scroll_fade::{SCROLL_FADE, end_fade};
 use crate::Handler;
 use crate::button::{Button, ButtonKind, ButtonSize};
 use crate::icons::Icon;
-use crate::material::raised_panel;
+use crate::material::{Edge, composer_drop, edge};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 
@@ -430,27 +430,26 @@ impl RenderOnce for MessageComposer {
                 .child(footer)
         };
 
-        raised_panel(
-            div()
-                .id(ElementId::Name(self.id.clone()))
-                .debug_selector({
-                    let id = self.id.to_string();
-                    move || id
-                })
-                .relative()
-                .w_full()
-                .bg(surface)
-                .cursor_text()
-                // A press on the card's padding writes in the field, as a press on a
-                // `<textarea>`'s frame does.
-                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                    window.focus(&focus);
-                    cx.stop_propagation();
-                }),
-            MESSAGE_COMPOSER_RADIUS,
-            &theme,
-        )
-        .child(body)
+        div()
+            .id(ElementId::Name(self.id.clone()))
+            .debug_selector({
+                let id = self.id.to_string();
+                move || id
+            })
+            .relative()
+            .w_full()
+            .bg(surface)
+            .cursor_text()
+            // A press on the card's padding writes in the field, as a press on a
+            // `<textarea>`'s frame does.
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus);
+                cx.stop_propagation();
+            })
+            .rounded(px(MESSAGE_COMPOSER_RADIUS))
+            .shadow(composer_drop(&theme))
+            .child(edge(Edge::Quiet, MESSAGE_COMPOSER_RADIUS, &theme))
+            .child(body)
     }
 }
 

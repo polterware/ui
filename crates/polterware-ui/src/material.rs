@@ -36,6 +36,16 @@ pub fn raised_drop(theme: &Theme) -> Vec<BoxShadow> {
     ]
 }
 
+/// The softer drop of the message composer: `0 1px 3px` at a third of `--material-drop`
+/// alpha, so the round card sits barely off the surface.
+pub fn composer_drop(theme: &Theme) -> Vec<BoxShadow> {
+    let color = Rgba {
+        a: theme.material_drop.a / 3.0,
+        ..theme.material_drop
+    };
+    vec![drop(1.0, 3.0, color)]
+}
+
 /// The drops of `--material-float`: `0 8px 16px` and `0 4px 8px` at `--material-drop`.
 pub fn float_drop(theme: &Theme) -> Vec<BoxShadow> {
     vec![
